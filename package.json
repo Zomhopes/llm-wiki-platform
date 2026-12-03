@@ -1,0 +1,59 @@
+{
+  "name": "llm-wiki-platform",
+  "version": "1.0.12",
+  "description": "Local-first macOS desktop workbench for maintaining and orchestrating LLM Wikis & Obsidian Vaults",
+  "author": "Zomhopes",
+  "license": "MIT",
+  "homepage": "https://github.com/Zomhopes/llm-wiki-platform",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Zomhopes/llm-wiki-platform.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Zomhopes/llm-wiki-platform/issues"
+  },
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "sync:providers": "node scripts/generate-opencode-providers.mjs",
+    "fetch:opencode": "node scripts/fetch-opencode.mjs",
+    "build:opencode": "bash scripts/build-opencode.sh",
+    "dist:mac": "pnpm run build && electron-builder --mac dmg --arm64 --publish never"
+  },
+  "dependencies": {
+    "@codemirror/lang-markdown": "^6.3.2",
+    "@codemirror/language-data": "^6.5.1",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/theme-one-dark": "^6.1.2",
+    "@codemirror/view": "^6.36.5",
+    "@milkdown/crepe": "^7.23.1",
+    "codemirror": "^6.0.1",
+    "diff": "^8.0.2",
+    "js-yaml": "^4.1.0",
+    "lucide-react": "^0.511.0",
+    "marked": "^15.0.12"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.11",
+    "@types/diff": "^7.0.2",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.15.29",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.2",
+    "electron": "^36.3.2",
+    "electron-builder": "^26.0.12",
+    "electron-vite": "^3.1.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.11",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.2.1"
+  }
+}

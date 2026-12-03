@@ -1,0 +1,47 @@
+appId: com.llmwiki.platform
+productName: LLM Wiki Platform
+copyright: Copyright © 2026 LLM Wiki Platform
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - package.json
+  - "!opencode-dev/**"
+  - "!milkdown/**"
+  - "!tests/**"
+  - "!scripts/**"
+  - "!release/**"
+extraResources:
+  - from: resources/bin
+    to: bin
+    filter:
+      - "**/*"
+  - from: scripts/build-opencode.sh
+    to: scripts/build-opencode.sh
+  - from: resources/trayTemplate.png
+    to: trayTemplate.png
+  - from: build/icon.png
+    to: icon.png
+mac:
+  icon: build/icon.icns
+  category: public.app-category.productivity
+  identity: null
+  target:
+    - target: dmg
+      arch:
+        - arm64
+dmg:
+  title: LLM Wiki Platform
+  artifactName: LLM Wiki Platform-${version}-arm64.${ext}
+  contents:
+    - x: 140
+      y: 220
+    - x: 420
+      y: 220
+      type: link
+      path: /Applications
+  window:
+    width: 560
+    height: 400
+npmRebuild: false

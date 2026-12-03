@@ -1,0 +1,17 @@
+node_modules/
+out/
+dist/
+release/
+resources/bin/opencode
+.DS_Store
+*.log
+*.tsbuildinfo
+opencode-dev/
+milkdown/
+.env
+.env.*
+coverage/
+*.dmg
+*.zip
+*.blockmap
+.vscode/

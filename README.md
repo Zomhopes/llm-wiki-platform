@@ -1,0 +1,130 @@
+# LLM Wiki Platform
+
+English | [简体中文](./README.zh-CN.md)
+
+[![CI](https://github.com/Zomhopes/llm-wiki-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/Zomhopes/llm-wiki-platform/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Zomhopes/llm-wiki-platform?label=Release)](https://github.com/Zomhopes/llm-wiki-platform/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Platform: macOS arm64](https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-black.svg)](https://github.com/Zomhopes/llm-wiki-platform/releases)
+
+A local-first desktop workbench for **macOS (Apple Silicon `arm64`)** designed to maintain, audit, edit, and evolve personal knowledge bases compatible with **Karpathy's LLM Wiki v2.2** structure and **Obsidian Vaults**.
+
+Built on a dual-engine architecture: a **deterministic zero-token local engine** for daily ingestion, link checking, and search, paired with an **on-demand OpenCode AI engine** featuring strict read-only proposal confirmation and per-file atomic rollback.
+
+> **Language Support (`v1.0.12`)**: The desktop app supports full **English** and **Simplified Chinese (`简体中文`)** UI switching. On first launch the interface defaults to Simplified Chinese; switch anytime in **Settings (`Cmd + ,`) → General & Appearance → Interface Language → English** (applies immediately across pages, menus, tray, and native dialogs).
+
+---
+
+## Key Features
+
+### 1. Zero-Token Local Maintenance Engine
+- **Multi-Workspace & Wiki Scaffolding**: Import an existing Obsidian Vault or initialize a complete Karpathy LLM Wiki v2.2 layout (`raw/`, 7 `wiki/` categories, `claude.md`, `SCHEMA.md`, `index.md`, `log.md`, `scripts/*.py`, and optional `git init`).
+- **Native Recursive `raw/*.md` Watching & Incremental Sync**:
+  - Uses macOS native recursive `fs.watch(..., { recursive: true, persistent: false })` on `raw/` and `wiki/` (only 2 file handles across thousands of files, avoiding `Cmd + Q` shutdown hangs).
+  - Supports **Auto-Debounce Sync** and **Manual Staged Queue** modes, self-edit loop suppression, configurable debounce intervals (`2s / 5s / 10s / 30s`), and bulk-change overflow protection.
+  - Automatically generates `wiki/sources/` summaries for new or updated `raw/*.md` files (preserving hand-written source pages), injects `<!-- src:... -->` provenance anchors using word-boundary matching, and cleans up stale anchors when raw files change.
+- **Safe Cascading Deletion**: Protects against silent overwrites when creating `raw/*.md`; deleting raw files soft-deletes them into the platform trash, safely removes single-source `wiki/sources/` pages and `<!-- src:... -->` blocks, and flags unanchored legacy sentences for manual/AI review instead of blind deletion.
+- **Diagnostics & Full-Text Search**:
+  - **Broken Link Checker v5** (same-page `#anchor` and relative `wiki/` resolution, path-traversal protection), Frontmatter/structure health audits, duplicate-aware orphan detection, heuristic synonym candidate detection, and coverage gap analysis.
+  - **Local BM25 Search** across English & CJK text (strips YAML Frontmatter noise, supports symbol tokens like `C++`/`C#`, and uses incremental `mtimeMs/size` caching).
+  - **`index.md` Diff Sync & Dedicated Changelog View**: Preview unified diffs before updating `index.md`, browse `log.md` grouped by month with filters and wikilink previews, and append entries safely with pre-write snapshots.
+
+### 2. Dual-Mode Markdown Editor (Milkdown Crepe + CodeMirror 6)
+- **WYSIWYG ↔ Source Sync & Lazy Loading**: Choose your default mode (`Crepe` or `CodeMirror 6`) in Settings. Heavy editor bundles and secondary pages load lazily on demand, with unsaved-draft protection across page switches, workspace switches, and window/app closing.
+- **Lossless Obsidian Syntax**: Shared parser/codec (`src/shared/markdown-syntax.ts` & `markdown-codec.ts`) separates YAML Properties from body content and preserves `[[wikilinks]]`, `![[embeds]]`, and `<!-- src:... -->` anchors across WYSIWYG ↔ source toggles.
+- **Everyday Writing Workflow**: Property editor bar, `Cmd + S` save with pre-write snapshot, external file conflict detection, sandboxed `wiki-asset://` media rendering, and one-click handoff to Obsidian, VS Code, Cursor, or Typora.
+
+### 3. On-Demand OpenCode AI Engine (Zero Background Token Spend)
+- **Strictly User-Triggered**: Runs the bundled `opencode` CLI (`opencode run --standalone --format json ... -- "<prompt>"`) only when explicitly triggered by the user, serialized per workspace.
+- **330+ Built-in Providers & Custom Gateways**: Includes OpenCode Zen, OpenAI, Anthropic, Google, DeepSeek, OpenRouter, Alibaba Cloud, Volcano Engine, Moonshot Kimi, Z.AI / Zhipu, MiniMax, SiliconFlow, LM Studio, and custom OpenAI/Anthropic/Google-compatible endpoints with isolated per-provider API keys.
+- **Dual-Path Model Detection**: Tests live `/models` endpoints alongside isolated `opencode models --standalone` discovery, allowing one-click default model assignment.
+- **4 Locked Built-in Tasks + Two-Phase Human-in-the-Loop Execution**:
+  - Includes 4 locked templates (*Semantic Audit*, *Structure Cleanup*, *Source Fusion*, *Gap Synthesis*) plus customizable user tasks.
+  - **Phase 1 (Read-Only Proposal)**: Enforces `edit: deny` and `bash: deny` at the engine permission layer; produces a concise summary and checkable item cards (`Affected pages / Reason / Proposed change`).
+  - **Phase 2 (Scoped Execution & Atomic Rollback)**: Pauses auto-sync and serializes writes, captures a precise pre-write snapshot covering only modified/created maintenance files, renders readable step timelines and unified diffs, and supports one-click rollback.
+
+### 4. Privacy, Isolation & System Integration
+- **Strict Write Boundaries**: Maintenance APIs are blocked from writing to `raw/`. All disk mutations pass through a single serialized `globalWriteQueue` with atomic file writes.
+- **Vault Cleanliness**: All platform settings, API keys (`opencode/opencode.json`), custom task templates, snapshots (`backups/`), trash (`trash/`), and run logs (`runs/`) live exclusively in `~/Library/Application Support/llm-wiki-platform/` — **never written inside your knowledge vault**.
+- **No Unwanted `git commit`**: Rollback relies on platform snapshots and trash; the app never runs `git commit` automatically on your vault.
+- **Menu Bar Tray Low-Memory Standby**: Closing the window while `Close to Tray` is enabled destroys the `BrowserWindow` (when no unsaved draft exists) to free Chromium/GPU memory while keeping lightweight background `raw/` watching active.
+
+---
+
+## Installation (macOS Apple Silicon `arm64`)
+
+1. Download `LLM Wiki Platform-<version>-arm64.dmg` (and optional `.sha256` checksum) from [GitHub Releases](https://github.com/Zomhopes/llm-wiki-platform/releases).
+2. Drag **LLM Wiki Platform.app** into `/Applications`.
+3. **First-launch Gatekeeper note**: Because this open-source build is currently not signed with a paid Apple Developer certificate (`identity: null`), macOS may show *"cannot be opened because the developer cannot be verified"* or *"is damaged"*. Run the following command once after copying to `/Applications`:
+   ```bash
+   xattr -cr "/Applications/LLM Wiki Platform.app"
+   ```
+   *(All release `.dmg` artifacts are built transparently in GitHub Actions on `macos-latest` with `.sha256` checksums attached.)*
+
+---
+
+## Build from Source
+
+### Prerequisites
+- macOS (`arm64` / Apple Silicon)
+- Node.js 22+ & pnpm
+
+> **Note**: Upstream source trees (`opencode-dev/`, `milkdown/`), build artifacts (`release/`), and the 200+ MB `resources/bin/opencode` binary are intentionally excluded from Git. You can run all local knowledge-base features immediately with `pnpm run dev`, or fetch the official `opencode` binary with `pnpm run fetch:opencode` for AI tasks and `.dmg` packaging.
+
+```bash
+# 1. Install dependencies
+pnpm install
+
+# 2. (Optional) Download the official darwin-arm64 OpenCode binary into resources/bin/opencode
+pnpm run fetch:opencode
+
+# 3. Start in Electron dev mode
+pnpm run dev
+
+# 4. Run typecheck, unit tests, and production build
+pnpm run typecheck
+pnpm test
+pnpm run build
+
+# 5. Package macOS arm64 DMG (output in release/)
+pnpm run dist:mac
+```
+
+---
+
+## Project Structure
+
+```text
+llm-wiki-platform/
+├── src/
+│   ├── main/                 # Electron main process, IPC, tray, wiki-asset://, scaffold & services
+│   ├── preload/              # Sandboxed contextBridge preload API
+│   ├── shared/               # Types, bilingual i18n dictionaries, Markdown codec & proposal parser
+│   └── renderer/             # React 19 UI (8 pages, lazy-loaded editors & report drawers)
+├── scripts/
+│   ├── fetch-opencode.mjs    # Fetch official darwin-arm64 OpenCode binary from GitHub Releases
+│   ├── build-opencode.sh     # Optional: build OpenCode from a local opencode-dev checkout
+│   └── generate-opencode-providers.mjs
+├── tests/                    # Isolated Vitest suites (run inside os.tmpdir())
+├── .github/workflows/        # CI checks & automated macOS DMG release workflow
+├── electron-builder.yml      # macOS arm64 DMG packaging config
+├── CHANGELOG.md              # Release notes (English) | CHANGELOG.zh-CN.md (中文)
+└── AGENTS.md                 # Architecture invariants & developer guidelines
+```
+
+---
+
+## Tech Stack
+
+- **Desktop**: Electron 36 + electron-vite 3 + electron-builder 26 (`macOS arm64`)
+- **Frontend**: React 19 + TypeScript 5.8 + Tailwind CSS 4 + Lucide Icons
+- **Editors**: `@milkdown/crepe` 7.23 + CodeMirror 6 + `js-yaml` + `diff`
+- **Testing**: Vitest 3.2
+
+---
+
+## License & Acknowledgements
+
+- Licensed under the [MIT License](./LICENSE).
+- Inspired by Andrej Karpathy's **LLM Wiki** workflow pattern.
+- Powered by open-source projects including [OpenCode](https://github.com/anomalyco/opencode) (MIT) and [Milkdown](https://github.com/Milkdown/milkdown) (MIT).

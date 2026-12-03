@@ -1,0 +1,64 @@
+# Changelog
+
+> For detailed Chinese release notes, see [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md).
+
+## [1.0.12] - 2026-12-03
+
+### Added
+- **Bilingual UI Support (Simplified Chinese & English, live switching)**:
+  - Introduced a zero-dependency, strictly typed i18n layer (`src/shared/i18n/` + `src/renderer/i18n/I18nContext.tsx`) with compile-time key parity enforced between `zh-CN` and `en`.
+  - Added an **Interface Language** selector under **Settings → General & Appearance** (`language` persisted in `userData/settings.json`), applying immediately across all 8 pages, 10 shared components, tray menus, system notifications, unsaved-draft close/quit confirmations, native dialogs, and live task diagnostics.
+  - Preserved on-disk vault Markdown formats (`index.md`, `log.md`, `wiki/*.md`, `raw/*.md`, and workspace scaffolds) untouched so existing user vaults remain 100% compatible.
+  - Added `tests/i18n.test.ts` covering key/placeholder parity, settings persistence, and localized service outputs.
+
+## [1.0.11] - 2026-12-03
+
+### Fixed & Hardened
+- **Two-Phase AI Workflow & Concurrency Safety**:
+  - Preserved `execute` phase, `sourceRunId`, and snapshot protection when retrying failed Phase 2 runs.
+  - Enforced read-only isolation in Phase 1 (reports) by omitting `--auto` and setting `edit: deny` and `bash: deny` in temporary isolated configs.
+  - Paused `raw/` auto-sync and serialized conflicting writes during Phase 2 execution to keep rollback snapshots uncontaminated.
+  - Replaced proposal parsing with a JSON string/brace-depth state machine in `src/shared/opencode-proposal.ts` to handle `-->` inside proposal content safely.
+  - Added cross-workspace active-task banners, double-click guards, and snapshot warning surfacing.
+- **Editor, Filesystem & Overview**:
+  - Extracted `src/shared/markdown-syntax.ts` so Milkdown Crepe → source mode switches restore `[[wikilinks]]`, `![[embeds]]`, and `<!-- src:... -->` anchors cleanly, with invalid-YAML guardrails.
+  - Fixed case-insensitive path matching in `assertMaintenanceWritable` on macOS/Windows and cleaned up failed snapshot directories on error.
+  - Added `createOnly` uniqueness protection for new `raw/*.md` creation and passed custom `ignoredRawDirs` consistently through delete previews and cascades.
+
+## [1.0.10] - 2026-12-03
+
+### Changed & Added
+- **Two-Phase AI Proposal Workflow & Precision Rollback**:
+  - Replaced legacy templates with 4 locked read-only built-in tasks (`semantic-audit`, `structure-cleanup`, `source-fusion`, `gap-synthesis`) plus custom task management.
+  - Standardized all AI entry points onto a unified read-only proposal card → user checkbox confirmation → scoped execution → one-click rollback flow (`createSnapshotFromBuffers`).
+
+## [1.0.9] - 2026-12-02
+
+### Fixed
+- Fixed a React Hooks ordering regression in `App.tsx` that could cause a blank screen after startup initialization.
+
+## [1.0.8] - 2026-12-02
+
+### Fixed & Refactored
+- Hardened `MilkdownEditor` instance lifecycle, `MarkdownReportView` XSS sanitization, `globalWriteQueue` write serialization, Electron `sandbox: true`, and multi-display window bounds restoration.
+- Rebuilt core algorithms: CommonMark code-fence state machine for wikilink extraction, Broken Link Checker v5, incremental CJK/English BM25 search, synonym merging heuristics, `raw/` word-boundary anchoring, and `log.md` chronological insertion.
+
+## [1.0.7] - 2026-12-02
+
+### Improved
+- Replaced raw CLI terminal noise with structured `--format json` event parsing (`OpenCodeReportCard`, `MarkdownReportView`, and `TaskProgressDrawer`) and unified maintenance-layer diffs.
+
+## [1.0.6] - 2026-12-01
+
+### Improved
+- Implemented low-memory tray standby (`closeToTray` destroys `BrowserWindow` when clean, freeing Chromium/GPU memory) with unsaved-draft quit protection and `React.lazy()` code splitting across secondary pages and editors.
+
+## [1.0.5] - 2026-12-01
+
+### Added
+- Added a dedicated **Change Log** (`LogPage.tsx`) for browsing, filtering, previewing links, and safely appending entries to `log.md`.
+
+## [1.0.0] - [1.0.4] - 2026-12-01
+
+### Added & Fixed
+- Initial macOS Apple Silicon (`arm64`) release with Karpathy LLM Wiki v2.2 scaffolding, native recursive `fs.watch` replacement for `chokidar` (fixing `Cmd + Q` hang), Milkdown Crepe + CodeMirror 6 dual editor, 330+ OpenCode provider catalog, atomic snapshots, and trash management.

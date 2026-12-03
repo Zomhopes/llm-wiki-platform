@@ -1,0 +1,318 @@
+@import "tailwindcss";
+@import "@milkdown/crepe/theme/common/style.css";
+@import "@milkdown/crepe/theme/frame.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #F8F8F6;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F2F1ED;
+  --bg-hover: #EAE9E4;
+  --border-main: #E6E5E1;
+  --border-strong: #D4D3CE;
+  --text-main: #18181B;
+  --text-muted: #64646C;
+  --text-faint: #96969E;
+  --accent-blue: #2563EB;
+  --accent-blue-soft: #EFF6FF;
+  --accent-green: #16A34A;
+  --accent-green-soft: #F0FDF4;
+  --accent-amber: #D97706;
+  --accent-amber-soft: #FFFBEB;
+  --accent-red: #DC2626;
+  --accent-red-soft: #FEF2F2;
+  --term-bg: #141417;
+  --term-header: #1C1C21;
+  --term-border: #27272E;
+}
+
+.dark {
+  --bg-canvas: #111113;
+  --bg-surface: #18181B;
+  --bg-subtle: #202024;
+  --bg-hover: #27272C;
+  --border-main: #27272A;
+  --border-strong: #3F3F46;
+  --text-main: #F4F4F5;
+  --text-muted: #A1A1AA;
+  --text-faint: #71717A;
+  --accent-blue: #3B82F6;
+  --accent-blue-soft: rgba(59, 130, 246, 0.14);
+  --accent-green: #22C55E;
+  --accent-green-soft: rgba(34, 197, 94, 0.14);
+  --accent-amber: #F59E0B;
+  --accent-amber-soft: rgba(245, 158, 11, 0.15);
+  --accent-red: #EF4444;
+  --accent-red-soft: rgba(239, 68, 68, 0.15);
+  --term-bg: #0B0B0D;
+  --term-header: #131316;
+  --term-border: #232329;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+}
+
+.mono {
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Milkdown Crepe light/dark integration */
+.milkdown {
+  --crepe-color-background: var(--bg-surface);
+  --crepe-color-on-background: var(--text-main);
+  --crepe-color-surface: var(--bg-surface);
+  --crepe-color-surface-low: var(--bg-subtle);
+  --crepe-color-on-surface: var(--text-main);
+  --crepe-color-on-surface-variant: var(--text-muted);
+  --crepe-color-outline: var(--border-strong);
+  --crepe-color-primary: var(--accent-blue);
+  --crepe-color-secondary: var(--bg-hover);
+  --crepe-color-on-secondary: var(--text-main);
+  --crepe-color-hover: var(--bg-hover);
+  --crepe-color-selected: var(--accent-blue-soft);
+  --crepe-color-inline-area: var(--bg-subtle);
+  --crepe-font-default: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+  --crepe-font-title: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Display", sans-serif;
+  --crepe-font-code: "SF Mono", ui-monospace, Menlo, monospace;
+  --crepe-base-font-size: 14px;
+  min-height: 100%;
+}
+
+.milkdown .ProseMirror {
+  padding: 20px 28px 64px 28px !important;
+  outline: none !important;
+}
+
+.dark .milkdown {
+  --crepe-color-inline-code: #fb7185;
+  --crepe-color-error: #f87171;
+  --crepe-color-inverse: #e5e5e5;
+  --crepe-color-on-inverse: #18181b;
+}
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+
+
+/* Structured AI Task Report prose styling */
+.wiki-report-prose {
+  color: var(--text-main);
+  font-size: 13.5px;
+  line-height: 1.75;
+  word-break: break-word;
+}
+
+.wiki-report-prose > *:first-child {
+  margin-top: 0;
+}
+
+.wiki-report-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.wiki-report-prose h1 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  margin: 1.25rem 0 0.75rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border-main);
+}
+
+.wiki-report-prose h2 {
+  font-size: 1.075rem;
+  font-weight: 600;
+  margin: 1.2rem 0 0.6rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--border-main);
+}
+
+.wiki-report-prose h3 {
+  font-size: 0.96rem;
+  font-weight: 600;
+  margin: 1rem 0 0.45rem;
+}
+
+.wiki-report-prose h4 {
+  font-size: 0.88rem;
+  font-weight: 600;
+  margin: 0.85rem 0 0.4rem;
+  color: var(--text-muted);
+}
+
+.wiki-report-prose p {
+  margin: 0.65rem 0;
+}
+
+.wiki-report-prose ul,
+.wiki-report-prose ol {
+  margin: 0.65rem 0;
+  padding-left: 1.4rem;
+}
+
+.wiki-report-prose ul {
+  list-style-type: disc;
+}
+
+.wiki-report-prose ol {
+  list-style-type: decimal;
+}
+
+.wiki-report-prose li {
+  margin: 0.3rem 0;
+}
+
+.wiki-report-prose li > p {
+  margin: 0.25rem 0;
+}
+
+.wiki-report-prose blockquote {
+  margin: 0.85rem 0;
+  padding: 0.55rem 0.9rem;
+  border-left: 3px solid var(--accent-blue);
+  background-color: var(--bg-subtle);
+  border-radius: 0 8px 8px 0;
+  color: var(--text-muted);
+}
+
+.wiki-report-prose hr {
+  margin: 1.1rem 0;
+  border: 0;
+  border-top: 1px solid var(--border-main);
+}
+
+.wiki-report-prose a {
+  color: var(--accent-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.wiki-report-prose code {
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  padding: 0.12rem 0.38rem;
+  border-radius: 5px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-main);
+}
+
+.wiki-report-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9rem 0;
+  font-size: 12.5px;
+  display: block;
+  overflow-x: auto;
+}
+
+.wiki-report-prose th,
+.wiki-report-prose td {
+  border: 1px solid var(--border-main);
+  padding: 0.45rem 0.7rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.wiki-report-prose th {
+  background-color: var(--bg-subtle);
+  font-weight: 600;
+}
+
+.wiki-report-codeblock {
+  margin: 0.85rem 0;
+  border: 1px solid var(--border-main);
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: var(--bg-subtle);
+}
+
+.wiki-report-codehead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.35rem 0.75rem;
+  border-bottom: 1px solid var(--border-main);
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.wiki-report-copybtn {
+  padding: 0.15rem 0.5rem;
+  border-radius: 5px;
+  border: 1px solid var(--border-main);
+  background-color: var(--bg-surface);
+  color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wiki-report-copybtn:hover {
+  opacity: 0.85;
+}
+
+.wiki-report-codeblock pre {
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.wiki-report-codeblock pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+.wiki-report-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.35rem;
+  margin: 0 0.1rem;
+  border-radius: 5px;
+  background-color: var(--accent-blue-soft);
+  color: var(--accent-blue);
+  font-weight: 500;
+  font-size: 0.92em;
+  cursor: pointer;
+  border: none;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
+.wiki-report-link:hover {
+  opacity: 0.85;
+}
+
+.wiki-report-link-muted {
+  display: inline-block;
+  padding: 0 0.3rem;
+  border-radius: 4px;
+  background-color: var(--bg-subtle);
+  color: var(--text-muted);
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.88em;
+}

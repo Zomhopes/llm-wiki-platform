@@ -1,0 +1,118 @@
+name: Release macOS DMG
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-mac-arm64:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch official darwin-arm64 OpenCode binary
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm run fetch:opencode
+
+      - name: Typecheck & Unit tests
+        run: pnpm run typecheck && pnpm test
+
+      - name: Package macOS arm64 DMG
+        run: pnpm run dist:mac
+
+      - name: Verify DMG & Generate SHA-256 checksum
+        id: dmg
+        run: |
+          DMG_PATH="$(find release -maxdepth 1 -name '*.dmg' | head -n 1)"
+          if [ -z "$DMG_PATH" ] || [ ! -f "$DMG_PATH" ]; then
+            echo "ERROR: DMG not found in release/" >&2
+            exit 1
+          fi
+          hdiutil attach "$DMG_PATH" -nobrowse -mountpoint /tmp/llmwiki-dmg-check
+          "/tmp/llmwiki-dmg-check/LLM Wiki Platform.app/Contents/Resources/bin/opencode" --version
+          hdiutil detach /tmp/llmwiki-dmg-check
+          shasum -a 256 "$DMG_PATH" > "${DMG_PATH}.sha256"
+          echo "dmg_path=$DMG_PATH" >> "$GITHUB_OUTPUT"
+          echo "sha_path=${DMG_PATH}.sha256" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=$(basename "$DMG_PATH")" >> "$GITHUB_OUTPUT"
+
+      - name: Generate bilingual release notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          DMG_NAME="${{ steps.dmg.outputs.dmg_name }}"
+          node -e '
+            const fs = require("node:fs");
+            const ver = process.argv[1];
+            const dmgName = process.argv[2];
+            function extractSection(file, version) {
+              if (!fs.existsSync(file)) return "";
+              const text = fs.readFileSync(file, "utf-8");
+              const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const re = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|(?![\\s\\S]))`, "m");
+              const m = text.match(re);
+              return m ? m[1].trim() : "";
+            }
+            const en = extractSection("CHANGELOG.md", ver);
+            const zh = extractSection("CHANGELOG.zh-CN.md", ver);
+            const parts = [
+              `## English`,
+              en || `- Release \`v${ver}\` for macOS Apple Silicon (\`arm64\`).`,
+              ``,
+              `### Installation & Verification (macOS Apple Silicon)`,
+              `1. Download \`${dmgName}\` and drag **LLM Wiki Platform.app** into \`/Applications\`.`,
+              `2. Because this open-source build is unsigned (\`identity: null\`), run once if macOS Gatekeeper blocks launch:`,
+              `   \`\`\`bash`,
+              `   xattr -cr "/Applications/LLM Wiki Platform.app"`,
+              `   \`\`\``,
+              `3. Verify integrity with \`${dmgName}.sha256\`: \`shasum -a 256 -c "${dmgName}.sha256"\``,
+              ``,
+              `---`,
+              ``,
+              `## 简体中文`,
+              zh || `- macOS Apple Silicon (\`arm64\`) \`v${ver}\` 正式发布。`,
+              ``,
+              `### 安装与校验说明（macOS Apple Silicon）`,
+              `1. 下载 \`${dmgName}\`，将 **LLM Wiki Platform.app** 拖入 \`/Applications\`。`,
+              `2. 因当前开源构建未配置 Apple Developer 签名公证（\`identity: null\`），首次打开如遇 Gatekeeper 拦截，请在终端执行一次：`,
+              `   \`\`\`bash`,
+              `   xattr -cr "/Applications/LLM Wiki Platform.app"`,
+              `   \`\`\``,
+              `3. 可使用附带的 \`${dmgName}.sha256\` 校验安装包完整性：\`shasum -a 256 -c "${dmgName}.sha256"\``
+            ];
+            fs.writeFileSync("/tmp/release-notes.md", parts.join("\n") + "\n", "utf-8");
+          ' "$VER" "$DMG_NAME"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "LLM Wiki Platform $TAG" --notes-file /tmp/release-notes.md
+            gh release upload "$TAG" "${{ steps.dmg.outputs.dmg_path }}" "${{ steps.dmg.outputs.sha_path }}" --clobber
+          else
+            gh release create "$TAG" "${{ steps.dmg.outputs.dmg_path }}" "${{ steps.dmg.outputs.sha_path }}" \
+              --title "LLM Wiki Platform $TAG" \
+              --notes-file /tmp/release-notes.md
+          fi
