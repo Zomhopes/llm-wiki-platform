@@ -4,7 +4,7 @@
 
 全自包含的 macOS（Apple Silicon `arm64`）本地个人知识库运维与编排桌面平台。
 
-基于 **「本地算法主干（0 Token · 毫秒级）+ 内置 OpenCode AI 引擎（按需显式触发）」** 双引擎架构，兼容 Karpathy LLM Wiki v2.2 知识库目录规范与 Obsidian Vault，在保证隐私安全与零后台 Token 消耗的前提下，实现 `raw/` 原始资料自动摄取、方案 A 级联清理、断链/健康体检、所见即所得双模编辑与 AI 深度精修。
+基于 **「本地算法主干（0 Token · 毫秒级）+ 内置 [OpenCode](https://github.com/anomalyco/opencode) AI 引擎（按需显式触发）」** 双引擎架构，并深度集成 **[Milkdown](https://github.com/Milkdown/milkdown)**（`@milkdown/crepe`）所见即所得编辑器，兼容 Karpathy LLM Wiki v2.2 知识库目录规范与 Obsidian Vault，在保证隐私安全与零后台 Token 消耗的前提下，实现 `raw/` 原始资料自动摄取、方案 A 级联清理、断链/健康体检、所见即所得双模编辑与 AI 深度精修。
 
 ---
 
@@ -99,6 +99,18 @@ pnpm run build
 # 5. 编译并打包 macOS arm64 DMG（产物输出在 release/ 目录）
 pnpm run dist:mac
 ```
+
+---
+
+## 核心上游项目与致谢
+
+本项目的实现离不开优秀开源项目的支持，在此向深度集成的两大核心上游项目的原作者与社区贡献者致以诚挚感谢：
+
+- **[OpenCode](https://github.com/anomalyco/opencode)**（`MIT License`）— 由 **[Anomaly](https://github.com/anomalyco)** 团队及开源社区贡献者打造。为本项目提供内置按需 AI 协作引擎（`opencode` CLI）、权限隔离的两段式提案工作流以及 330+ 内置服务商目录。
+- **[Milkdown](https://github.com/Milkdown/milkdown)**（`MIT License`）— 由 **[Saul Mirone](https://github.com/Saul-Mirone)** 及开源社区贡献者打造。通过 `@milkdown/crepe` 为本项目提供优雅、流畅的所见即所得 Markdown 编辑体验，并与 CodeMirror 6 共同组成双模编辑器。
+
+同时感谢：
+- **Andrej Karpathy** 提出的 **LLM Wiki** 个人知识库工作流理念。
 
 ---
 

@@ -9,7 +9,7 @@ English | [简体中文](./README.zh-CN.md)
 
 A local-first desktop workbench for **macOS (Apple Silicon `arm64`)** designed to maintain, audit, edit, and evolve personal knowledge bases compatible with **Karpathy's LLM Wiki v2.2** structure and **Obsidian Vaults**.
 
-Built on a dual-engine architecture: a **deterministic zero-token local engine** for daily ingestion, link checking, and search, paired with an **on-demand OpenCode AI engine** featuring strict read-only proposal confirmation and per-file atomic rollback.
+Built on a dual-engine architecture: a **deterministic zero-token local engine** for daily ingestion, link checking, and search, paired with two core open-source foundations — **[OpenCode](https://github.com/anomalyco/opencode)** (on-demand AI engine with strict read-only proposal confirmation and per-file atomic rollback) and **[Milkdown](https://github.com/Milkdown/milkdown)** (`@milkdown/crepe` WYSIWYG Markdown editor).
 
 > **Language Support (`v1.0.12`)**: The desktop app supports full **English** and **Simplified Chinese (`简体中文`)** UI switching. On first launch the interface defaults to Simplified Chinese; switch anytime in **Settings (`Cmd + ,`) → General & Appearance → Interface Language → English** (applies immediately across pages, menus, tray, and native dialogs).
 
@@ -123,8 +123,16 @@ llm-wiki-platform/
 
 ---
 
-## License & Acknowledgements
+## Core Upstream Projects & Acknowledgements
+
+This project would not be possible without the outstanding work of the open-source community. Special thanks to the creators and contributors of the two core upstream projects integrated into LLM Wiki Platform:
+
+- **[OpenCode](https://github.com/anomalyco/opencode)** (`MIT License`) — Created by **[Anomaly](https://github.com/anomalyco)** and the OpenCode contributors. Powers our on-demand AI collaboration engine (`opencode` CLI), permission-isolated read-only proposal workflow, and built-in catalog of 330+ AI providers.
+- **[Milkdown](https://github.com/Milkdown/milkdown)** (`MIT License`) — Created by **[Saul Mirone](https://github.com/Saul-Mirone)** and the Milkdown contributors. Powers our built-in WYSIWYG Markdown editor via `@milkdown/crepe`, delivering a smooth, extensible writing experience alongside CodeMirror 6.
+
+We also gratefully acknowledge:
+- **Andrej Karpathy** for inspiring the **LLM Wiki** knowledge-base workflow pattern.
+
+## License
 
 - Licensed under the [MIT License](./LICENSE).
-- Inspired by Andrej Karpathy's **LLM Wiki** workflow pattern.
-- Powered by open-source projects including [OpenCode](https://github.com/anomalyco/opencode) (MIT) and [Milkdown](https://github.com/Milkdown/milkdown) (MIT).
