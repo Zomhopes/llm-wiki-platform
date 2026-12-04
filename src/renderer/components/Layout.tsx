@@ -139,7 +139,10 @@ export const Layout: React.FC<LayoutProps> = ({
       >
         <div>
           {/* Drag Region + Brand */}
-          <div className="pt-9 pb-3 px-4 border-b drag-region" style={{ borderColor: 'var(--border-main)' }}>
+          <div
+            className={`${window.api.platform === 'darwin' ? 'pt-9 drag-region' : 'pt-4'} pb-3 px-4 border-b`}
+            style={{ borderColor: 'var(--border-main)' }}
+          >
             <div className="flex items-center gap-2.5 no-drag">
               <img src={logoUrl} alt="LLM Wiki Platform" className="w-7 h-7 rounded-lg shrink-0" />
               <div className="min-w-0">

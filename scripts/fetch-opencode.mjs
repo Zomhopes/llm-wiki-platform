@@ -7,8 +7,59 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..')
-const targetBin = path.join(repoRoot, 'resources', 'bin', 'opencode')
 const force = process.argv.includes('--force')
+
+function parseTargetArg() {
+  const idx = process.argv.indexOf('--target')
+  if (idx >= 0 && process.argv[idx + 1]) {
+    return process.argv[idx + 1].trim().toLowerCase()
+  }
+  const inline = process.argv.find((a) => a.startsWith('--target='))
+  if (inline) {
+    return inline.slice('--target='.length).trim().toLowerCase()
+  }
+  return `${process.platform}-${process.arch}`
+}
+
+const TARGET_SPECS = {
+  'darwin-arm64': {
+    platform: 'darwin',
+    arch: 'arm64',
+    binName: 'opencode',
+    outPath: path.join(repoRoot, 'resources', 'bin', 'darwin-arm64', 'opencode'),
+    matchAsset: (assets) =>
+      assets.find((a) => {
+        const n = String(a?.name ?? '').toLowerCase()
+        return n.includes('darwin') && n.includes('arm64') && (n.endsWith('.tar.gz') || n.endsWith('.zip'))
+      })
+  },
+  'win32-x64': {
+    platform: 'win32',
+    arch: 'x64',
+    binName: 'opencode.exe',
+    outPath: path.join(repoRoot, 'resources', 'bin', 'win32-x64', 'opencode.exe'),
+    matchAsset: (assets) => {
+      const candidates = assets.filter((a) => {
+        const n = String(a?.name ?? '').toLowerCase()
+        return (n.includes('windows') || n.includes('win32')) && n.includes('x64') && (n.endsWith('.zip') || n.endsWith('.tar.gz'))
+      })
+      return (
+        candidates.find((a) => !String(a?.name ?? '').toLowerCase().includes('baseline')) ??
+        candidates[0]
+      )
+    }
+  }
+}
+
+const targetKey = parseTargetArg()
+const spec = TARGET_SPECS[targetKey]
+if (!spec) {
+  console.error(`[fetch-opencode] Unsupported target "${targetKey}". Supported: ${Object.keys(TARGET_SPECS).join(', ')}`)
+  process.exit(1)
+}
+
+const targetBin = spec.outPath
+const isNativeTarget = spec.platform === process.platform && spec.arch === process.arch
 
 const RELEASE_API_URL = 'https://api.github.com/repos/anomalyco/opencode/releases/latest'
 
@@ -110,14 +161,45 @@ function findExecutableNamed(dir, filename) {
     if (entry.isDirectory()) {
       const hit = findExecutableNamed(full, filename)
       if (hit) return hit
-    } else if (entry.isFile() && entry.name === filename) {
+    } else if (entry.isFile() && entry.name.toLowerCase() === filename.toLowerCase()) {
       return full
     }
   }
   return null
 }
 
-function checkVersionIsolated(binPath) {
+function extractArchive(archivePath, destDir) {
+  if (archivePath.endsWith('.zip')) {
+    if (process.platform === 'win32') {
+      execFileSync('tar', ['-xf', archivePath, '-C', destDir])
+    } else {
+      execFileSync('unzip', ['-q', archivePath, '-d', destDir])
+    }
+  } else {
+    execFileSync('tar', ['-xzf', archivePath, '-C', destDir])
+  }
+}
+
+function verifyBinary(binPath) {
+  const stat = fs.statSync(binPath)
+  if (stat.size < 1024 * 1024) {
+    throw new Error(`Downloaded binary looks too small (${stat.size} bytes)`)
+  }
+  if (spec.platform === 'win32') {
+    const fd = fs.openSync(binPath, 'r')
+    try {
+      const header = Buffer.alloc(2)
+      fs.readSync(fd, header, 0, 2, 0)
+      if (header[0] !== 0x4d || header[1] !== 0x5a) {
+        throw new Error('Windows binary missing PE MZ header')
+      }
+    } finally {
+      fs.closeSync(fd)
+    }
+  }
+  if (!isNativeTarget) {
+    return `${targetKey} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)`
+  }
   const probeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-ver-'))
   try {
     return execFileSync(binPath, ['--version'], {
@@ -136,25 +218,22 @@ function checkVersionIsolated(binPath) {
 
 async function main() {
   if (fs.existsSync(targetBin) && !force) {
-    console.log(`[fetch-opencode] Already exists at ${targetBin} (pass --force to overwrite)`)
+    console.log(`[fetch-opencode] Already exists at ${path.relative(repoRoot, targetBin)} (pass --force to overwrite)`)
     try {
-      const ver = checkVersionIsolated(targetBin)
-      console.log(`[fetch-opencode] Existing version: ${ver}`)
+      const info = verifyBinary(targetBin)
+      console.log(`[fetch-opencode] Verified: ${info}`)
     } catch {
-      console.log('[fetch-opencode] Existing binary version check failed; pass --force to replace.')
+      console.log('[fetch-opencode] Existing binary check failed; pass --force to replace.')
     }
     return
   }
 
-  console.log('[fetch-opencode] Querying latest anomalyco/opencode release...')
+  console.log(`[fetch-opencode] Querying latest anomalyco/opencode release for ${targetKey}...`)
   const release = await fetchReleaseJson()
   const assets = Array.isArray(release.assets) ? release.assets : []
-  const asset = assets.find((a) => {
-    const n = String(a?.name ?? '').toLowerCase()
-    return n.includes('darwin') && n.includes('arm64') && (n.endsWith('.tar.gz') || n.endsWith('.zip'))
-  })
+  const asset = spec.matchAsset(assets)
   if (!asset?.browser_download_url) {
-    throw new Error('Could not find a darwin-arm64 release asset in anomalyco/opencode')
+    throw new Error(`Could not find a ${targetKey} release asset in anomalyco/opencode`)
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fetch-opencode-'))
@@ -163,25 +242,22 @@ async function main() {
     const archivePath = path.join(tmpDir, urlPath.endsWith('.zip') ? 'opencode.zip' : 'opencode.tar.gz')
     console.log(`[fetch-opencode] Downloading ${release.tag_name ?? 'latest'} (${asset.name})...`)
     await downloadToFile(asset.browser_download_url, archivePath)
+    extractArchive(archivePath, tmpDir)
 
-    if (archivePath.endsWith('.zip')) {
-      execFileSync('unzip', ['-q', archivePath, '-d', tmpDir])
-    } else {
-      execFileSync('tar', ['-xzf', archivePath, '-C', tmpDir])
-    }
-
-    const found = findExecutableNamed(tmpDir, 'opencode')
+    const found = findExecutableNamed(tmpDir, spec.binName)
     if (!found) {
-      throw new Error('Extracted archive did not contain an opencode binary')
+      throw new Error(`Extracted archive did not contain ${spec.binName}`)
     }
 
     fs.mkdirSync(path.dirname(targetBin), { recursive: true })
     const stage = `${targetBin}.staging.${process.pid}`
     fs.copyFileSync(found, stage)
-    fs.chmodSync(stage, 0o755)
-    const ver = checkVersionIsolated(stage)
+    if (process.platform !== 'win32') {
+      fs.chmodSync(stage, 0o755)
+    }
+    const info = verifyBinary(stage)
     fs.renameSync(stage, targetBin)
-    console.log(`[fetch-opencode] Installed opencode (${ver}) -> ${path.relative(repoRoot, targetBin)}`)
+    console.log(`[fetch-opencode] Installed ${spec.binName} (${info}) -> ${path.relative(repoRoot, targetBin)}`)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

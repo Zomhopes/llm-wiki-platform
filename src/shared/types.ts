@@ -453,6 +453,7 @@ export interface ExternalFileChangeEvent {
 }
 
 export interface ElectronAPI {
+  platform: NodeJS.Platform
   getSettings: () => Promise<AppSettings>
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>
   resetPreferences: () => Promise<AppSettings>

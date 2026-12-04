@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { BackupSnapshot, TrashItem } from '@shared/types'
+import { buildAugmentedEnv } from './runtime-env'
 
 const execFileAsync = promisify(execFile)
 const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32'
@@ -19,7 +20,7 @@ export function writeFileAtomic(filePath: string, content: string | Buffer, mode
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`)
   try {
     fs.writeFileSync(tmpPath, content, typeof content === 'string' ? { encoding: 'utf-8', ...(mode !== undefined ? { mode } : {}) } : mode !== undefined ? { mode } : undefined)
-    if (mode !== undefined) {
+    if (mode !== undefined && process.platform !== 'win32') {
       fs.chmodSync(tmpPath, mode)
     }
     fs.renameSync(tmpPath, filePath)
@@ -641,7 +642,10 @@ export async function getGitStatus(
     return { isGitRepo: false, changedFiles: 0, summary: [] }
   }
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--short'], { cwd: vaultRoot })
+    const { stdout } = await execFileAsync('git', ['status', '--short'], {
+      cwd: vaultRoot,
+      env: buildAugmentedEnv()
+    })
     const lines = stdout
       .split(/\r?\n/)
       .map((l) => l.trimEnd())
@@ -668,9 +672,11 @@ export async function manualGitCommit(
   if (status.changedFiles === 0) {
     return { committed: false, output: '工作区干净，没有需要提交的变更' }
   }
-  await execFileAsync('git', ['add', '-A'], { cwd: vaultRoot })
+  const gitEnv = buildAugmentedEnv()
+  await execFileAsync('git', ['add', '-A'], { cwd: vaultRoot, env: gitEnv })
   const { stdout, stderr } = await execFileAsync('git', ['commit', '-m', cleanMsg], {
-    cwd: vaultRoot
+    cwd: vaultRoot,
+    env: gitEnv
   })
   return { committed: true, output: (stdout + '\n' + stderr).trim() }
 }

@@ -13,14 +13,6 @@ files:
   - "!scripts/**"
   - "!release/**"
 extraResources:
-  - from: resources/bin
-    to: bin
-    filter:
-      - "**/*"
-  - from: scripts/build-opencode.sh
-    to: scripts/build-opencode.sh
-  - from: resources/trayTemplate.png
-    to: trayTemplate.png
   - from: build/icon.png
     to: icon.png
 mac:
@@ -31,6 +23,13 @@ mac:
     - target: dmg
       arch:
         - arm64
+  extraResources:
+    - from: resources/bin/darwin-arm64/opencode
+      to: bin/opencode
+    - from: resources/trayTemplate.png
+      to: trayTemplate.png
+    - from: scripts/build-opencode.sh
+      to: scripts/build-opencode.sh
 dmg:
   title: LLM Wiki Platform
   artifactName: LLM Wiki Platform-${version}-arm64.${ext}
@@ -44,4 +43,31 @@ dmg:
   window:
     width: 560
     height: 400
+win:
+  icon: build/icon.ico
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+  extraResources:
+    - from: resources/bin/win32-x64/opencode.exe
+      to: bin/opencode.exe
+    - from: resources/bin/win32-x64/rg.exe
+      to: bin/rg.exe
+    - from: resources/bin/win32-x64/git
+      to: git
+    - from: build/icon.ico
+      to: icon.ico
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: LLM Wiki Platform
+  runAfterFinish: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  artifactName: LLM Wiki Platform Setup ${version}-x64.${ext}
 npmRebuild: false

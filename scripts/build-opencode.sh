@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH="$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SRC_DIR="${1:-$ROOT_DIR/opencode-dev}"
-OUT_BIN="${2:-$ROOT_DIR/resources/bin/opencode}"
+OUT_BIN="${2:-$ROOT_DIR/resources/bin/darwin-arm64/opencode}"
 
 if ! command -v bun >/dev/null 2>&1; then
   echo "ERROR: bun is not installed (expected ~/.bun/bin/bun)" >&2

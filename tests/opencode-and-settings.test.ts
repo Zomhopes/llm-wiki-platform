@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { OpenCodeManager } from '../src/main/services/opencode-manager'
+import { buildAugmentedEnv, matchOpenCodeReleaseAsset } from '../src/main/services/runtime-env'
 import { RawWatcherManager } from '../src/main/services/raw-sync'
 import {
   commitSnapshot,
@@ -635,5 +636,51 @@ describe('App settings, workspace management, snapshot pruning & trash emptying'
     await expect(
       mgr.installReleaseUpdate('https://github.com/evil-org/fake-opencode/releases/download/v1.0.0/pkg.tar.gz')
     ).rejects.toThrow(/权限拒绝/)
+  })
+})
+
+describe('Cross-platform isolated runtime env & release asset matching', () => {
+  it('preserves Windows drive letters, uses semicolon delimiter, and prepends app-local runtime without mutating baseEnv', () => {
+    const baseEnv: NodeJS.ProcessEnv = {
+      Path: 'C:\\Windows\\System32;C:\\Program Files\\Git\\cmd',
+      USERPROFILE: 'C:\\Users\\tester'
+    }
+    const env = buildAugmentedEnv(
+      { OPENCODE_CONFIG: 'C:\\Users\\tester\\AppData\\Roaming\\llm-wiki-platform\\opencode\\opencode.json' },
+      {
+        platform: 'win32',
+        baseEnv,
+        homeDir: 'C:\\Users\\tester',
+        runtimePaths: {
+          binDir: 'D:\\Apps\\LLM Wiki Platform\\resources\\bin',
+          gitCmdDir: 'D:\\Apps\\LLM Wiki Platform\\resources\\git\\cmd',
+          gitMingwBinDir: 'D:\\Apps\\LLM Wiki Platform\\resources\\git\\mingw64\\bin',
+          gitBashPath: 'D:\\Apps\\LLM Wiki Platform\\resources\\git\\mingw64\\bin\\bash.exe'
+        }
+      }
+    )
+
+    expect(env.Path).toBeUndefined()
+    const segments = (env.PATH ?? '').split(';')
+    expect(segments[0]).toBe('D:\\Apps\\LLM Wiki Platform\\resources\\bin')
+    expect(segments[1]).toBe('D:\\Apps\\LLM Wiki Platform\\resources\\git\\cmd')
+    expect(segments[2]).toBe('D:\\Apps\\LLM Wiki Platform\\resources\\git\\mingw64\\bin')
+    expect(segments).toContain('C:\\Windows\\System32')
+    expect(segments).toContain('C:\\Program Files\\Git\\cmd')
+    expect(segments).not.toContain('C')
+    expect(env.OPENCODE_GIT_BASH_PATH).toBe('D:\\Apps\\LLM Wiki Platform\\resources\\git\\mingw64\\bin\\bash.exe')
+    // Must not mutate original host env object
+    expect(baseEnv.OPENCODE_GIT_BASH_PATH).toBeUndefined()
+  })
+
+  it('matches platform-specific OpenCode release assets accurately', () => {
+    const assets = [
+      { name: 'opencode-darwin-arm64.zip', browser_download_url: 'https://github.com/anomalyco/opencode/releases/download/v2.5.0/opencode-darwin-arm64.zip' },
+      { name: 'opencode-windows-x64-baseline.zip', browser_download_url: 'https://github.com/anomalyco/opencode/releases/download/v2.5.0/opencode-windows-x64-baseline.zip' },
+      { name: 'opencode-windows-x64.zip', browser_download_url: 'https://github.com/anomalyco/opencode/releases/download/v2.5.0/opencode-windows-x64.zip' }
+    ]
+
+    expect(matchOpenCodeReleaseAsset(assets, 'win32', 'x64')?.name).toBe('opencode-windows-x64.zip')
+    expect(matchOpenCodeReleaseAsset(assets, 'darwin', 'arm64')?.name).toBe('opencode-darwin-arm64.zip')
   })
 })

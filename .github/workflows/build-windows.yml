@@ -1,0 +1,53 @@
+name: Build Windows x64 Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/windows-x64
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch self-contained Windows x64 runtime (opencode + ripgrep + MinGit)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm run fetch:win-runtime
+
+      - name: Typecheck & Unit Tests
+        run: pnpm run typecheck && pnpm test
+
+      - name: Build Windows x64 NSIS Installer (with embedded exe icon)
+        run: pnpm run build && pnpm exec electron-builder --win nsis --x64 --publish never -c.win.signAndEditExecutable=true
+
+      - name: Zip unpacked launcher directory
+        shell: pwsh
+        run: Compress-Archive -Path "release/win-unpacked/*" -DestinationPath "release/LLM-Wiki-Platform-win-x64-unpacked.zip" -Force
+
+      - name: Upload Windows Installer & Unpacked Archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-wiki-platform-win-x64
+          path: |
+            release/LLM Wiki Platform Setup *-x64.exe
+            release/LLM-Wiki-Platform-win-x64-unpacked.zip

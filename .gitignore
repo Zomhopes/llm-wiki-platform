@@ -3,6 +3,9 @@ out/
 dist/
 release/
 resources/bin/opencode
+resources/bin/darwin-arm64/
+resources/bin/win32-x64/
+*.exe
 .DS_Store
 *.log
 *.tsbuildinfo

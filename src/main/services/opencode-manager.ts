@@ -9,6 +9,11 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createSnapshotFromBuffers, writeFileAtomic } from './safety'
 import {
+  OPENCODE_BIN_NAME,
+  buildAugmentedEnv,
+  matchOpenCodeReleaseAsset
+} from './runtime-env'
+import {
   OpenCodeJsonStreamParser,
   captureVaultMetaSnapshot,
   collectMaintenanceSnapshotDelta,
@@ -98,24 +103,6 @@ export const BUILTIN_TEMPLATES: OpenCodeTemplate[] = [
   }
 ]
 
-function buildAugmentedEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  const home = os.homedir()
-  const basePath = process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'
-  const extraPaths = [
-    path.join(home, '.bun', 'bin'),
-    path.join(home, '.opencode', 'bin'),
-    path.join(home, '.local', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin'
-  ]
-  const mergedPath = Array.from(new Set([...extraPaths, ...basePath.split(':').filter(Boolean)])).join(':')
-  return {
-    ...process.env,
-    PATH: mergedPath,
-    ...extra
-  }
-}
-
 export class OpenCodeManager {
   private activeProcs = new Map<string, ChildProcess>()
   private activeRunFinalizers = new Map<string, () => void>()
@@ -164,7 +151,16 @@ export class OpenCodeManager {
   }
 
   private get userBinPath(): string {
-    return path.join(this.stateDir, 'bin', 'opencode')
+    return path.join(this.stateDir, 'bin', OPENCODE_BIN_NAME)
+  }
+
+  private get runtimeIsolatedEnv(): Record<string, string> {
+    const runtimeRoot = path.join(this.stateDir, 'opencode-runtime')
+    return {
+      XDG_DATA_HOME: path.join(runtimeRoot, 'data'),
+      XDG_CACHE_HOME: path.join(runtimeRoot, 'cache'),
+      XDG_STATE_HOME: path.join(runtimeRoot, 'state')
+    }
   }
 
   private get configDir(): string {
@@ -1060,6 +1056,7 @@ export class OpenCodeManager {
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
         env: buildAugmentedEnv({
+          ...this.runtimeIsolatedEnv,
           OPENCODE_CONFIG: spawnConfigPath,
           OPENCODE_CONFIG_DIR: spawnConfigDir
         })
@@ -1176,6 +1173,12 @@ export class OpenCodeManager {
 
   private signalProcessTree(proc: ChildProcess, sig: NodeJS.Signals): void {
     try {
+      if (proc.pid && process.platform === 'win32') {
+        execFile('taskkill', ['/pid', String(proc.pid), '/T', '/F'], () => {
+          // Best-effort process tree termination on Windows
+        })
+        return
+      }
       if (proc.pid && process.platform !== 'win32') {
         process.kill(-proc.pid, sig)
         return
@@ -1257,6 +1260,9 @@ export class OpenCodeManager {
   }
 
   async rebuildFromSource(sourcePath: string, scriptPath: string): Promise<OpenCodeStatus> {
+    if (process.platform === 'win32') {
+      throw new Error('Windows 版已内置开箱即用的 OpenCode 引擎，暂不支持本地 bash 源码重编，请使用「检查在线更新」升级。')
+    }
     if (this.binaryOpRunning) {
       throw new Error('已有 OpenCode 编译或更新任务正在进行中，请稍候')
     }
@@ -1320,10 +1326,7 @@ export class OpenCodeManager {
     }>('https://api.github.com/repos/anomalyco/opencode/releases/latest')
 
     const latestVersion = release.tag_name ?? null
-    const asset = (release.assets ?? []).find((a) => {
-      const n = a.name.toLowerCase()
-      return n.includes('darwin') && n.includes('arm64') && (n.endsWith('.tar.gz') || n.endsWith('.zip'))
-    })
+    const asset = matchOpenCodeReleaseAsset(release.assets ?? [])
     const assetUrl = asset?.browser_download_url ?? null
     return {
       currentVersion: status.version,
@@ -1359,19 +1362,36 @@ export class OpenCodeManager {
     try {
       await downloadFile(assetUrl, archivePath)
       if (archivePath.endsWith('.zip')) {
-        await execFileAsync('unzip', ['-q', archivePath, '-d', tmpDir])
+        if (process.platform === 'win32') {
+          try {
+            await execFileAsync('tar', ['-xf', archivePath, '-C', tmpDir])
+          } catch {
+            await execFileAsync('powershell', [
+              '-NoProfile',
+              '-Command',
+              `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${tmpDir.replace(/'/g, "''")}' -Force`
+            ])
+          }
+        } else {
+          await execFileAsync('unzip', ['-q', archivePath, '-d', tmpDir])
+        }
       } else {
         await execFileAsync('tar', ['-xzf', archivePath, '-C', tmpDir])
       }
-      const found = findExecutableNamed(tmpDir, 'opencode')
-      if (!found) throw new Error('更新包内未找到 opencode 可执行文件')
+      const found = findExecutableNamed(tmpDir, OPENCODE_BIN_NAME)
+      if (!found) throw new Error(`更新包内未找到 ${OPENCODE_BIN_NAME} 可执行文件`)
       fs.copyFileSync(found, stageBin)
-      fs.chmodSync(stageBin, 0o755)
+      if (process.platform !== 'win32') {
+        fs.chmodSync(stageBin, 0o755)
+      }
       const { stdout } = await execFileAsync(stageBin, ['--version'], {
-        env: buildAugmentedEnv(),
+        env: buildAugmentedEnv(this.runtimeIsolatedEnv),
         timeout: 8000
       })
       if (!stdout.trim()) throw new Error('更新后校验 --version 失败，已自动回滚')
+      if (process.platform === 'win32' && fs.existsSync(this.userBinPath)) {
+        fs.rmSync(this.userBinPath, { force: true })
+      }
       fs.renameSync(stageBin, this.userBinPath)
       if (fs.existsSync(prevBak)) fs.rmSync(prevBak, { force: true })
       return await this.getStatus()
@@ -1397,7 +1417,7 @@ function findExecutableNamed(dir: string, target: string): string | null {
     if (e.isDirectory()) {
       const hit = findExecutableNamed(p, target)
       if (hit) return hit
-    } else if (e.isFile() && e.name === target) {
+    } else if (e.isFile() && e.name.toLowerCase() === target.toLowerCase()) {
       return p
     }
   }

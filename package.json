@@ -1,7 +1,7 @@
 {
   "name": "llm-wiki-platform",
   "version": "1.0.12",
-  "description": "Local-first macOS desktop workbench for maintaining and orchestrating LLM Wikis & Obsidian Vaults",
+  "description": "Local-first cross-platform desktop workbench for maintaining and orchestrating LLM Wikis & Obsidian Vaults",
   "author": "Zomhopes",
   "license": "MIT",
   "homepage": "https://github.com/Zomhopes/llm-wiki-platform",
@@ -21,9 +21,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "sync:providers": "node scripts/generate-opencode-providers.mjs",
+    "icon:win": "node scripts/generate-win-icon.mjs",
     "fetch:opencode": "node scripts/fetch-opencode.mjs",
+    "fetch:win-runtime": "node scripts/fetch-win-runtime.mjs",
     "build:opencode": "bash scripts/build-opencode.sh",
-    "dist:mac": "pnpm run build && electron-builder --mac dmg --arm64 --publish never"
+    "dist:mac": "pnpm run build && electron-builder --mac dmg --arm64 --publish never",
+    "dist:win": "pnpm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:win:dir": "pnpm run build && electron-builder --win dir --x64 --publish never"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.3.2",

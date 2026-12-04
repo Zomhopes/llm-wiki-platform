@@ -16,6 +16,7 @@ import type {
 } from '@shared/types'
 
 const api: ElectronAPI = {
+  platform: process.platform,
   // Settings & Workspaces
   getSettings: () => ipcRenderer.invoke('app:getSettings'),
   updateSettings: (patch: Partial<AppSettings>) => ipcRenderer.invoke('app:updateSettings', patch),

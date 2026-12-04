@@ -31,6 +31,11 @@ import type {
 } from '@shared/types'
 import { translate } from '@shared/i18n'
 import {
+  detectBundledWinRuntime,
+  resolveBundledOpenCodeBin,
+  setBundledRuntimePaths
+} from './services/runtime-env'
+import {
   assertInsideVault,
   assertMaintenanceWritable,
   assertRawMarkdownPath,
@@ -101,18 +106,27 @@ const isPackaged = app.isPackaged
 const projectRoot = path.resolve(__dirname, '../..')
 
 const defaultOpenCodeSource = path.join(projectRoot, 'opencode-dev')
-const bundledOpenCodeBin = isPackaged
-  ? path.join(process.resourcesPath, 'bin', 'opencode')
-  : path.join(projectRoot, 'resources', 'bin', 'opencode')
+const bundledOpenCodeBin = resolveBundledOpenCodeBin(isPackaged, projectRoot, process.resourcesPath)
+if (process.platform === 'win32') {
+  setBundledRuntimePaths(detectBundledWinRuntime(isPackaged, projectRoot, process.resourcesPath))
+}
 const buildOpenCodeScript = isPackaged
   ? path.join(process.resourcesPath, 'scripts', 'build-opencode.sh')
   : path.join(projectRoot, 'scripts', 'build-opencode.sh')
-const trayIconPath = isPackaged
-  ? path.join(process.resourcesPath, 'trayTemplate.png')
-  : path.join(projectRoot, 'resources', 'trayTemplate.png')
-const appIconPath = isPackaged
+const appIconPngPath = isPackaged
   ? path.join(process.resourcesPath, 'icon.png')
   : path.join(projectRoot, 'build', 'icon.png')
+const appIconIcoPath = isPackaged
+  ? path.join(process.resourcesPath, 'icon.ico')
+  : path.join(projectRoot, 'build', 'icon.ico')
+const appIconPath =
+  process.platform === 'win32' && fs.existsSync(appIconIcoPath) ? appIconIcoPath : appIconPngPath
+const trayIconPath =
+  process.platform === 'darwin'
+    ? isPackaged
+      ? path.join(process.resourcesPath, 'trayTemplate.png')
+      : path.join(projectRoot, 'resources', 'trayTemplate.png')
+    : appIconPngPath
 
 let settings: AppSettings = loadSettings(stateDir, defaultOpenCodeSource)
 setDefaultMaxSnapshots(settings.maxSnapshots)
@@ -305,6 +319,7 @@ function createWindow(): void {
 
   const safeBounds = clampBoundsToVisibleDisplay(lastWindowBounds)
 
+  const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
     width: safeBounds.width,
     height: safeBounds.height,
@@ -312,8 +327,14 @@ function createWindow(): void {
     y: safeBounds.y,
     minWidth: 1080,
     minHeight: 700,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 16 },
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 16, y: 16 }
+        }
+      : {
+          autoHideMenuBar: true
+        }),
     icon: fs.existsSync(appIconPath) ? appIconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -371,7 +392,7 @@ function createWindow(): void {
 
     if (!isQuitting && hasUnsavedEditorChanges && mainWindow && !mainWindow.isDestroyed()) {
       const lang = settings.language
-      if (process.platform === 'darwin' && settings.closeToTray) {
+      if (settings.closeToTray) {
         const choice = dialog.showMessageBoxSync(mainWindow, {
           type: 'warning',
           title: translate(lang, 'main.dialog.unsavedTitle'),
@@ -925,18 +946,27 @@ function registerIpcHandlers(): void {
   )
 }
 
-app.whenReady().then(async () => {
-  applyThemeSetting()
-  registerProtocols()
-  registerIpcHandlers()
-  createTray()
-  createWindow()
-  await restartWatcherForActiveWorkspace()
-
-  app.on('activate', () => {
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
     openOrFocusMainWindow()
   })
-})
+
+  app.whenReady().then(async () => {
+    applyThemeSetting()
+    registerProtocols()
+    registerIpcHandlers()
+    createTray()
+    createWindow()
+    await restartWatcherForActiveWorkspace()
+
+    app.on('activate', () => {
+      openOrFocusMainWindow()
+    })
+  })
+}
 
 app.on('before-quit', (event) => {
   if (!isQuitting && hasUnsavedEditorChanges && mainWindow && !mainWindow.isDestroyed()) {
@@ -971,7 +1001,7 @@ app.on('before-quit', (event) => {
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' || !settings.closeToTray) {
+  if (!settings.closeToTray) {
     app.quit()
   }
 })

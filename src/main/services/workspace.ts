@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { AppSettings, CreateWorkspaceInput, WorkspaceInfo } from '@shared/types'
 import { DEFAULT_LANGUAGE, normalizeLanguage } from '@shared/i18n'
+import { buildAugmentedEnv } from './runtime-env'
 import {
   BROKEN_LINK_DETECTOR_PY,
   buildClaudeMd,
@@ -225,15 +226,19 @@ export async function createWorkspaceScaffold(
   const healthPath = path.join(targetDir, 'scripts', 'wiki-health-check.py')
   fs.writeFileSync(detectorPath, BROKEN_LINK_DETECTOR_PY, 'utf-8')
   fs.writeFileSync(healthPath, WIKI_HEALTH_CHECK_PY, 'utf-8')
-  fs.chmodSync(detectorPath, 0o755)
-  fs.chmodSync(healthPath, 0o755)
+  if (process.platform !== 'win32') {
+    fs.chmodSync(detectorPath, 0o755)
+    fs.chmodSync(healthPath, 0o755)
+  }
 
   if (input.initGit) {
     try {
-      await execFileAsync('git', ['init'], { cwd: targetDir })
-      await execFileAsync('git', ['add', '-A'], { cwd: targetDir })
+      const gitEnv = buildAugmentedEnv()
+      await execFileAsync('git', ['init'], { cwd: targetDir, env: gitEnv })
+      await execFileAsync('git', ['add', '-A'], { cwd: targetDir, env: gitEnv })
       await execFileAsync('git', ['commit', '-m', `chore: initialize ${cleanName} LLM Wiki scaffold`], {
-        cwd: targetDir
+        cwd: targetDir,
+        env: gitEnv
       })
     } catch {
       // Git init is best-effort if user git config lacks name/email
