@@ -2,6 +2,16 @@
 
 > For detailed Chinese release notes, see [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md).
 
+## [1.0.15] - 2026-12-05
+
+### Fixed
+- **Fixed False Orphan Alerts for Newly Ingested `raw/` Sources**:
+  - Updated `runWikiHealthCheck()` in `src/main/services/wiki-engine.ts` to exempt all source summary pages (`category === 'sources'` or `type === 'source'`) and top-level map/index navigation pages (`category === 'maps'` or `type === 'map'`) from orphan page detection, replacing the previous `wiki/sources/wechat/`-only special case.
+  - Isolated knowledge pages (`concepts/`, `entities/`, `synthesis/`, etc.) continue to be accurately flagged as orphans.
+  - Added regression tests in `tests/wiki-engine.test.ts` and `tests/safety-and-sync.test.ts` covering source/map exemptions, duplicate-name inbound link resolution, and unseen-topic `raw/` sync health checks.
+- **Fixed Windows CI `electron-builder` Flag Parsing**:
+  - Updated `.github/workflows/release.yml` and `.github/workflows/build-windows.yml` to pass `--config.win.signAndEditExecutable=true` instead of `-c.win.signAndEditExecutable=true` for `electron-builder@26`.
+
 ## [1.0.14] - 2026-12-05
 
 ### Fixed & Hardened

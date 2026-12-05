@@ -2,6 +2,16 @@
 
 > 英文版见 [CHANGELOG.md](./CHANGELOG.md)。
 
+## [1.0.15] - 2026-12-05
+
+### 修复与优化
+- **修复新资料提交至 `raw/` 后体检中心误报「孤儿页」的问题**：
+  - 调整 `src/main/services/wiki-engine.ts` 中 `runWikiHealthCheck()` 的孤儿页判定规则：将原仅豁免 `wiki/sources/wechat/` 的特判扩展为统一豁免全部来源摘要页（`category === 'sources'` 或 `type === 'source'`）及顶层导航图页（`category === 'maps'` 或 `type === 'map'`），避免正常入库新主题资料即触发孤儿页告警。
+  - `concepts/`、`entities/`、`synthesis/` 等核心知识页的无入链孤儿检测保持不变。
+  - 在 `tests/wiki-engine.test.ts` 与 `tests/safety-and-sync.test.ts` 中补充来源页/导航图页豁免、同名多目标入链解析以及新主题 `raw/*.md` 自动联动体检回归测试。
+- **修复 GitHub Actions Windows 构建参数解析**：
+  - 将 `.github/workflows/release.yml` 与 `.github/workflows/build-windows.yml` 中的 `-c.win.signAndEditExecutable=true` 更正为兼容 `electron-builder@26` 的 `--config.win.signAndEditExecutable=true`。
+
 ## [1.0.14] - 2026-12-05
 
 ### 修复与加固
