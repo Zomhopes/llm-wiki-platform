@@ -89,7 +89,7 @@ jobs:
         run: pnpm run typecheck && pnpm test
 
       - name: Package Windows x64 NSIS Installer
-        run: pnpm run build && pnpm exec electron-builder --win nsis --x64 --publish never -c.win.signAndEditExecutable=true
+        run: pnpm run build && pnpm exec electron-builder --win nsis --x64 --publish never "--config.win.signAndEditExecutable=true"
 
       - name: Verify bundled opencode.exe & Generate SHA-256 checksum
         shell: pwsh

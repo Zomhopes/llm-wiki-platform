@@ -36,7 +36,7 @@ jobs:
         run: pnpm run typecheck && pnpm test
 
       - name: Build Windows x64 NSIS Installer (with embedded exe icon)
-        run: pnpm run build && pnpm exec electron-builder --win nsis --x64 --publish never -c.win.signAndEditExecutable=true
+        run: pnpm run build && pnpm exec electron-builder --win nsis --x64 --publish never "--config.win.signAndEditExecutable=true"
 
       - name: Zip unpacked launcher directory
         shell: pwsh
