@@ -29,7 +29,7 @@ Built on a dual-engine architecture: a **deterministic zero-token local engine**
   - Original local documents are archived to `raw/_attachments/` (system-ignored from `raw/` watching), accessible in one click from the Raw Manager, and integrated into Option A delete previews & Trash restore with shared-reference protection.
 - **Safe Cascading Deletion**: Protects against silent overwrites when creating `raw/*.md`; deleting raw files soft-deletes them into the platform trash, safely removes single-source `wiki/sources/` pages and `<!-- src:... -->` blocks, and flags unanchored legacy sentences for manual/AI review instead of blind deletion.
 - **Diagnostics & Full-Text Search**:
-  - **Broken Link Checker v5** (same-page `#anchor` and relative `wiki/` resolution, path-traversal protection), Frontmatter/structure health audits, duplicate-aware orphan detection, heuristic synonym candidate detection, and coverage gap analysis.
+  - **Broken Link Checker v5** (same-page `#anchor` and relative `wiki/` resolution, path-traversal protection), Frontmatter/structure health audits, duplicate-aware orphan detection (exempting `wiki/sources/` and `wiki/maps/`), heuristic synonym candidate detection, and coverage gap analysis.
   - **Local BM25 Search** across English & CJK text (strips YAML Frontmatter noise, supports symbol tokens like `C++`/`C#`, and uses incremental `mtimeMs/size` caching).
   - **`index.md` Diff Sync & Dedicated Changelog View**: Preview unified diffs before updating `index.md`, browse `log.md` grouped by month with filters and wikilink previews, and append entries safely with pre-write snapshots.
 
@@ -77,28 +77,29 @@ Built on a dual-engine architecture: a **deterministic zero-token local engine**
 ## Build from Source
 
 ### Prerequisites
-- macOS (`arm64` / Apple Silicon)
+- macOS (`arm64` / Apple Silicon) or Windows (`x64`)
 - Node.js 22+ & pnpm
 
-> **Note**: Upstream source trees (`opencode-dev/`, `milkdown/`), build artifacts (`release/`), and the 200+ MB `resources/bin/opencode` binary are intentionally excluded from Git. You can run all local knowledge-base features immediately with `pnpm run dev`, or fetch the official `opencode` binary with `pnpm run fetch:opencode` for AI tasks and `.dmg` packaging.
+> **Note**: Upstream source trees (`opencode-dev/`, `milkdown/`), build artifacts (`release/`), and the 200+ MB `resources/bin/opencode` binary are intentionally excluded from Git. You can run all local knowledge-base features immediately with `pnpm run dev`, or fetch the official `opencode` binary with `pnpm run fetch:opencode` for AI tasks and installer packaging.
 
 ```bash
 # 1. Install dependencies
 pnpm install
 
-# 2. (Optional) Download the official darwin-arm64 OpenCode binary into resources/bin/opencode
+# 2. (Optional) Download the official OpenCode binary into resources/bin/
 pnpm run fetch:opencode
 
 # 3. Start in Electron dev mode
 pnpm run dev
 
-# 4. Run typecheck, unit tests, and production build
+# 4. Run typecheck, production build, and unit tests
 pnpm run typecheck
-pnpm test
 pnpm run build
+pnpm test
 
-# 5. Package macOS arm64 DMG (output in release/)
-pnpm run dist:mac
+# 5. Package installers (output in release/)
+pnpm run dist:mac   # macOS arm64 DMG
+pnpm run dist:win   # Windows x64 NSIS Setup.exe
 ```
 
 ---

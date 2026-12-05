@@ -21,7 +21,7 @@
   - 本地文档原件自动归档至 `raw/_attachments/`（系统级固定忽略监听与扫描），支持一键打开/定位原件，并在方案 A 删除预览与回收站恢复中提供原件共享检测与可选同步软删/恢复。
 - **方案 A 级联删除与老页安全防护**：支持新建 `raw/*.md` 防重名静默覆写保护；删除 `raw/*.md` 时自动软删至平台回收站，按用户自定义忽略目录过滤后安全清理单源 `wiki/sources/` 页（防止跨子目录同名误删）与对应 `<!-- src:... -->` 锚点块；**对无锚点的老页面残句绝不盲删**，标记交由 AI 语义精修处理。
 - **内置体检与本地检索**：
-  - **断链检测 v5**（四重防护、同页 `#锚点` 与相对 `wiki/` 路径兼容、路径穿越拦截）、Frontmatter/类型结构健康检查、同名页感知孤儿页识别、启发式同义合并候选（过滤版本变体并支持高关联出链跨语言召回）、覆盖率盲区分析。
+  - **断链检测 v5**（四重防护、同页 `#锚点` 与相对 `wiki/` 路径兼容、路径穿越拦截）、Frontmatter/类型结构健康检查、同名页感知孤儿页识别（自动豁免 `wiki/sources/` 来源页与 `wiki/maps/` 导航图页）、启发式同义合并候选（过滤版本变体并支持高关联出链跨语言召回）、覆盖率盲区分析。
   - **本地 BM25 中英文全文检索**：剥离 Frontmatter 噪声、支持 `C++`/`C#` 等符号词、中文 bigram/unigram 差异加权与 `mtimeMs/size` 增量内存缓存。
   - **`index.md` Diff 同步与独立「变更日志」页**：支持 `index.md` Diff 同步预览（保留同名页手工简介与自定义区块）与一键更新；提供独立「变更日志」页面（`log.md` 全量按月倒序展示、关键词/类型/月份筛选、双链与路径点击预览、`log.md` 原文查看、写前自动快照与输入清洗校验，严格按时间倒序追加）。
 
@@ -68,7 +68,7 @@
 | :--- | :--- |
 | **运维总览** | 全库页面分类统计、`raw/` 摄取状态、待提交快照提示、最近 `log.md` 流水与手动 Git 提交 |
 | **知识编辑器** | 左侧页面筛选树 + 中央 Milkdown Crepe / CodeMirror 6 双模编辑器 + 右侧大纲与双向链面板 |
-| **Raw 资料库** | `raw/` 目录树、拖拽/批量投放 `.md`、外部变更扫描、同步队列控制与方案 A 删除影响预览 |
+| **Raw 资料库** | `raw/` 目录树、网页 URL 抓取、PDF / Office / HTML / TXT / `.md` 拖拽与批量转存、原件归档（`raw/_attachments/`）、外部变更扫描、同步队列控制与方案 A 删除影响预览 |
 | **体检中心** | 断链检测 v5、Frontmatter/结构健康问题、孤儿页归档、同义合并候选与覆盖率盲区分析 |
 | **Index 同步** | 对比磁盘目录生成 `index.md` 统一 Diff 预览，一键写前快照并同步更新 `index.md` 与 `log.md` |
 | **变更日志** | 全量 `log.md` 按月倒序展示、关键词/类型/月份筛选、双链直达预览、`log.md` 原文查看与手动记录 |
@@ -85,28 +85,29 @@
 ## 环境要求与源码构建
 
 ### 环境要求
-- macOS（Apple Silicon `arm64`）
+- macOS（Apple Silicon `arm64`）或 Windows（`x64`）
 - Node.js 22+ & pnpm
 
-> **说明**：为控制仓库体积，Git 仓库未包含上游源码目录（`opencode-dev/`、`milkdown/`）、打包产物（`release/`）以及 200+ MB 的 `resources/bin/opencode` 二进制。克隆后即可直接运行 `pnpm run dev` 体验本地知识库功能；如需内置 AI 引擎与完整 `.dmg` 打包，先运行 `pnpm run fetch:opencode` 拉取官方二进制即可。
+> **说明**：为控制仓库体积，Git 仓库未包含上游源码目录（`opencode-dev/`、`milkdown/`）、打包产物（`release/`）以及 200+ MB 的 `resources/bin/opencode` 二进制。克隆后即可直接运行 `pnpm run dev` 体验本地知识库功能；如需内置 AI 引擎与完整安装包打包，先运行 `pnpm run fetch:opencode` 拉取官方二进制即可。
 
 ```bash
 # 1. 安装依赖
 pnpm install
 
-# 2. （可选）从官方 OpenCode Releases 下载 darwin-arm64 二进制至 resources/bin/opencode
+# 2. （可选）从官方 OpenCode Releases 下载对应平台二进制至 resources/bin/
 pnpm run fetch:opencode
 
 # 3. 开发模式启动 Electron 应用
 pnpm run dev
 
-# 4. 类型检查、单元测试与生产构建
+# 4. 类型检查、生产构建与单元测试
 pnpm run typecheck
-pnpm test
 pnpm run build
+pnpm test
 
-# 5. 编译并打包 macOS arm64 DMG（产物输出在 release/ 目录）
-pnpm run dist:mac
+# 5. 编译并打包安装包（产物输出在 release/ 目录）
+pnpm run dist:mac   # macOS arm64 DMG
+pnpm run dist:win   # Windows x64 NSIS Setup.exe
 ```
 
 ---
