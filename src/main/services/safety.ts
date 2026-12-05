@@ -146,6 +146,18 @@ export function assertMaintenanceWritable(vaultRoot: string, relPath: string): s
   return abs
 }
 
+export const SYSTEM_IGNORED_RAW_DIRS = ['_attachments']
+
+export const ALLOWED_RAW_ATTACHMENT_EXTS = new Set([
+  '.pdf',
+  '.docx',
+  '.pptx',
+  '.xlsx',
+  '.html',
+  '.htm',
+  '.txt'
+])
+
 /**
  * Raw 资料层写入边界校验：严格只允许操作 raw/ 下的 .md 文件，禁止路径逃逸与修改 raw/ 根目录或受保护源码目录。
  */
@@ -167,7 +179,8 @@ export function assertRawMarkdownPath(
   }
   const subLower = subRel.toLowerCase()
   const segmentsLower = subLower.split('/')
-  for (const ig of ignoredRawDirs) {
+  const effectiveIgnored = [...SYSTEM_IGNORED_RAW_DIRS, ...ignoredRawDirs]
+  for (const ig of effectiveIgnored) {
     const cleanIg = normalizeRelPath(ig).replace(/^raw\//i, '').replace(/\/+$/, '').toLowerCase()
     if (!cleanIg) continue
     if (subLower === cleanIg || subLower.startsWith(cleanIg + '/')) {
@@ -176,6 +189,24 @@ export function assertRawMarkdownPath(
     if (!cleanIg.includes('/') && segmentsLower.includes(cleanIg)) {
       throw new Error(`权限拒绝：受保护的忽略目录禁止修改 (${norm})`)
     }
+  }
+  return abs
+}
+
+/**
+ * Raw 原件归档路径校验：严格限定于 raw/_attachments/ 下且扩展名在安全白名单内。
+ */
+export function assertRawAttachmentPath(vaultRoot: string, relPath: string): string {
+  const abs = assertInsideVault(vaultRoot, relPath)
+  const norm = normalizeRelPath(path.relative(resolveRealOrLexical(vaultRoot), abs))
+  const normKey = pathCompareKey(norm)
+  const attachPrefix = pathCompareKey('raw/_attachments/')
+  if (!normKey.startsWith(attachPrefix) || normKey === attachPrefix) {
+    throw new Error(`权限拒绝：原件归档路径必须位于 raw/_attachments/ 下 (${norm})`)
+  }
+  const ext = path.extname(norm).toLowerCase()
+  if (!ALLOWED_RAW_ATTACHMENT_EXTS.has(ext)) {
+    throw new Error(`格式限制：不支持的原件归档扩展名 (${ext || path.basename(norm)})`)
   }
   return abs
 }
@@ -465,13 +496,15 @@ export function softDeleteRawFile(
   vaultId: string,
   vaultRoot: string,
   rawRelPath: string,
-  ignoredRawDirs?: string[]
+  ignoredRawDirs?: string[],
+  opts?: { attachmentRelPath?: string }
 ): TrashItem {
-  const abs = assertRawMarkdownPath(vaultRoot, rawRelPath, ignoredRawDirs)
+  const realRoot = resolveRealOrLexical(vaultRoot)
+  const abs = assertRawMarkdownPath(realRoot, rawRelPath, ignoredRawDirs)
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
     throw new Error(`源文件不存在：${rawRelPath}`)
   }
-  const normRel = normalizeRelPath(path.relative(resolveRealOrLexical(vaultRoot), abs))
+  const normRel = normalizeRelPath(path.relative(realRoot, abs))
   const stat = fs.statSync(abs)
   const trashBase = getTrashBase(stateDir, vaultId)
   fs.mkdirSync(trashBase, { recursive: true })
@@ -485,11 +518,27 @@ export function softDeleteRawFile(
   fs.mkdirSync(trashDir, { recursive: true })
   moveFileSafe(abs, payloadPath)
 
+  let archivedAttachmentRel: string | undefined
+  let archivedAttachmentSize: number | undefined
+  if (opts?.attachmentRelPath) {
+    try {
+      const attachAbs = assertRawAttachmentPath(realRoot, opts.attachmentRelPath)
+      if (fs.existsSync(attachAbs) && fs.statSync(attachAbs).isFile()) {
+        archivedAttachmentSize = fs.statSync(attachAbs).size
+        archivedAttachmentRel = normalizeRelPath(path.relative(realRoot, attachAbs))
+        moveFileSafe(attachAbs, path.join(trashDir, 'attachment.bin'))
+      }
+    } catch {
+      // ignore invalid attachment path during soft delete
+    }
+  }
+
   const item: TrashItem = {
     id,
     deletedAt: new Date().toISOString(),
     originalRelPath: normRel,
-    size: stat.size
+    size: stat.size,
+    ...(archivedAttachmentRel ? { attachmentRelPath: archivedAttachmentRel, attachmentSize: archivedAttachmentSize } : {})
   }
   writeFileAtomic(path.join(trashDir, 'meta.json'), JSON.stringify(item, null, 2))
   return item
@@ -548,6 +597,19 @@ export function restoreTrashItem(
     throw new Error(`目标位置已存在同名文件：${item.originalRelPath}`)
   }
   moveFileSafe(payloadPath, dst)
+
+  const attachPayload = path.join(trashDir, 'attachment.bin')
+  if (item.attachmentRelPath && fs.existsSync(attachPayload)) {
+    try {
+      const attachDst = assertRawAttachmentPath(vaultRoot, item.attachmentRelPath)
+      if (!fs.existsSync(attachDst)) {
+        moveFileSafe(attachPayload, attachDst)
+      }
+    } catch {
+      // skip invalid attachment restore path
+    }
+  }
+
   fs.rmSync(trashDir, { recursive: true, force: true })
   return item
 }
@@ -564,7 +626,7 @@ export function emptyTrash(stateDir: string, vaultId: string): { removedCount: n
     if (fs.existsSync(metaPath)) {
       try {
         const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as TrashItem
-        freedBytes += meta.size ?? 0
+        freedBytes += (meta.size ?? 0) + (meta.attachmentSize ?? 0)
       } catch {
         // ignore broken meta
       }

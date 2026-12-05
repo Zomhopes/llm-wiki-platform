@@ -3,27 +3,56 @@ import { wrapReportPrompt } from '@shared/opencode-proposal'
 import type {
   DefaultEditorMode,
   DeleteImpactPreview,
+  RawBatchImportResult,
   RawFileDetail,
+  RawIngestPreviewResult,
   RawTreeNode,
   SyncMode,
   SyncQueueItem,
   SyncResult
 } from '@shared/types'
 import { MilkdownEditor } from '../components/MilkdownEditor'
+import { RawIngestModal } from '../components/RawIngestModal'
 import { useI18n } from '../i18n/I18nContext'
 import {
+  AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   FilePlus,
   FileText,
   Folder,
+  FolderOpen,
+  Globe,
+  Loader2,
+  Paperclip,
   Play,
   RefreshCw,
   Search,
   Sparkles,
   Trash2,
-  Upload
+  Upload,
+  X,
+  XCircle
 } from 'lucide-react'
+
+const SUPPORTED_RAW_EXTS = ['.md', '.pdf', '.docx', '.pptx', '.xlsx', '.html', '.htm', '.txt']
+
+function hasSupportedRawExt(filePath: string): boolean {
+  const lower = filePath.toLowerCase()
+  return SUPPORTED_RAW_EXTS.some((ext) => lower.endsWith(ext))
+}
+
+function collectRawDirs(nodes: RawTreeNode[], acc: string[] = []): string[] {
+  for (const n of nodes) {
+    if (n.isDir) {
+      acc.push(n.relPath)
+      if (n.children) collectRawDirs(n.children, acc)
+    }
+  }
+  return acc
+}
 
 interface RawManagerPageProps {
   isDark: boolean
@@ -65,13 +94,22 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<RawFileDetail | null>(null)
   const [deleteModal, setDeleteModal] = useState<DeleteImpactPreview | null>(null)
+  const [deleteAttachmentChecked, setDeleteAttachmentChecked] = useState(true)
   const [newModalOpen, setNewModalOpen] = useState(false)
   const [newPath, setNewPath] = useState(() => t('raw.defaultNewPath'))
   const [dragOver, setDragOver] = useState(false)
   const [reloadVersion, setReloadVersion] = useState(0)
+  const [ingestBusy, setIngestBusy] = useState(false)
+  const [ingestModal, setIngestModal] = useState<{
+    mode: 'url' | 'file'
+    preview: RawIngestPreviewResult | null
+  } | null>(null)
+  const [batchResult, setBatchResult] = useState<RawBatchImportResult | null>(null)
   const dirtyRef = useRef(false)
   const selectedRelRef = useRef<string | null>(null)
   selectedRelRef.current = selected?.relPath ?? null
+
+  const existingRawDirs = useMemo(() => collectRawDirs(tree), [tree])
 
   const handleDirtyChange = (dirty: boolean) => {
     dirtyRef.current = dirty
@@ -113,14 +151,49 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
     }
   }
 
-  const handleUploadPick = async () => {
-    try {
-      const paths = await window.api.pickRawFiles()
-      if (paths.length === 0) return
+  const processIncomingPaths = async (paths: string[]) => {
+    if (paths.length === 0) return
+    const bad = paths.find((p) => !hasSupportedRawExt(p))
+    if (bad) {
+      onToast(t('raw.unsupportedFormat', { name: bad.split(/[/\\]/).pop() ?? bad }))
+      return
+    }
+    const allMarkdown = paths.every((p) => p.toLowerCase().endsWith('.md'))
+    if (allMarkdown) {
       const uploaded = await window.api.uploadRawFiles('raw/uploads', paths)
       onToast(t('raw.uploadedToast', { count: uploaded.length }))
       await loadTree()
       if (uploaded[0]) await openRawFile(uploaded[0], true)
+      return
+    }
+    if (paths.length === 1) {
+      setIngestBusy(true)
+      try {
+        const preview = await window.api.previewRawFileIngest(paths[0])
+        setIngestModal({ mode: 'file', preview })
+      } finally {
+        setIngestBusy(false)
+      }
+      return
+    }
+    setIngestBusy(true)
+    try {
+      const result = await window.api.importRawFilesBatch('raw/uploads', paths)
+      setBatchResult(result)
+      await loadTree()
+      const firstOk = result.items.find((it) => it.relPath)
+      if (firstOk?.relPath) {
+        await openRawFile(firstOk.relPath, true)
+      }
+    } finally {
+      setIngestBusy(false)
+    }
+  }
+
+  const handleUploadPick = async () => {
+    try {
+      const paths = await window.api.pickRawFiles()
+      await processIncomingPaths(paths)
     } catch (e: unknown) {
       onToast(e instanceof Error ? e.message : String(e))
     }
@@ -145,16 +218,8 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
       onToast(t('raw.dragPathFailed'))
       return
     }
-    const bad = paths.find((p) => !p.toLowerCase().endsWith('.md'))
-    if (bad) {
-      onToast(t('raw.unsupportedFormat', { name: bad.split('/').pop() ?? bad }))
-      return
-    }
     try {
-      const uploaded = await window.api.uploadRawFiles('raw/uploads', paths)
-      onToast(t('raw.uploadedToast', { count: uploaded.length }))
-      await loadTree()
-      if (uploaded[0]) await openRawFile(uploaded[0], true)
+      await processIncomingPaths(paths)
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : String(err))
     }
@@ -190,6 +255,9 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
     if (!selected) return
     try {
       const impact = await window.api.previewRawDelete(selected.relPath)
+      setDeleteAttachmentChecked(
+        Boolean(impact.attachmentToDelete?.exists && !impact.attachmentToDelete.sharedByOthers)
+      )
       setDeleteModal(impact)
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : String(err))
@@ -199,7 +267,9 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
   const handleConfirmDelete = async () => {
     if (!deleteModal) return
     try {
-      await window.api.deleteRawFile(deleteModal.rawRelPath)
+      await window.api.deleteRawFile(deleteModal.rawRelPath, {
+        deleteAttachment: Boolean(deleteModal.attachmentToDelete?.exists && deleteAttachmentChecked)
+      })
       setDeleteModal(null)
       setSelected(null)
       handleDirtyChange(false)
@@ -340,11 +410,21 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
             <FilePlus className="w-3.5 h-3.5" /> {t('raw.newMd')}
           </button>
           <button
+            onClick={() => setIngestModal({ mode: 'url', preview: null })}
+            disabled={ingestBusy}
+            className="px-3 py-1.5 rounded-lg border font-medium flex items-center gap-1 disabled:opacity-50"
+            style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-surface)' }}
+          >
+            <Globe className="w-3.5 h-3.5" /> {t('raw.ingest.clipUrlBtn')}
+          </button>
+          <button
             onClick={() => void handleUploadPick()}
-            className="px-3 py-1.5 rounded-lg text-white font-medium flex items-center gap-1"
+            disabled={ingestBusy}
+            className="px-3 py-1.5 rounded-lg text-white font-medium flex items-center gap-1 disabled:opacity-50"
             style={{ backgroundColor: 'var(--accent-blue)' }}
           >
-            <Upload className="w-3.5 h-3.5" /> {t('raw.uploadMd')}
+            {ingestBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}{' '}
+            {ingestBusy ? t('raw.ingest.convertingBtn') : t('raw.uploadMd')}
           </button>
           {syncQueue.length > 0 && (
             <button
@@ -421,7 +501,35 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {typeof selected.frontmatter?.attachment === 'string' && selected.frontmatter.attachment.trim() && (
+                    <>
+                      <button
+                        onClick={() =>
+                          void window.api
+                            .openRawAttachment(String(selected.frontmatter?.attachment))
+                            .catch((err: unknown) => onToast(err instanceof Error ? err.message : String(err)))
+                        }
+                        className="px-2.5 py-1 rounded-lg border font-medium flex items-center gap-1"
+                        style={{ borderColor: 'var(--border-main)', color: 'var(--text-main)' }}
+                        title={String(selected.frontmatter.attachment)}
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> {t('raw.openAttachmentBtn')}
+                      </button>
+                      <button
+                        onClick={() =>
+                          void window.api
+                            .openInFinder(String(selected.frontmatter?.attachment))
+                            .catch((err: unknown) => onToast(err instanceof Error ? err.message : String(err)))
+                        }
+                        className="px-2 py-1 rounded-lg border font-medium flex items-center gap-1"
+                        style={{ borderColor: 'var(--border-main)', color: 'var(--text-muted)' }}
+                        title={t('raw.revealAttachmentBtn')}
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                   <button
                     onClick={() =>
                       onDispatchOpenCodePrompt(
@@ -557,6 +665,38 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
                   <div className="mono mt-1">{deleteModal.legacyNoAnchorPages.map((x) => x.relPath).join(', ')}</div>
                 </div>
               )}
+              {deleteModal.attachmentToDelete?.exists && (
+                <div
+                  className="p-2.5 rounded-lg border space-y-1.5"
+                  style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-subtle)' }}
+                >
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteAttachmentChecked}
+                      disabled={deleteModal.attachmentToDelete.sharedByOthers}
+                      onChange={(e) => setDeleteAttachmentChecked(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span className="min-w-0">
+                      <span className="font-medium flex items-center gap-1">
+                        <Paperclip className="w-3 h-3 shrink-0" />
+                        {t('raw.deleteAttachmentCheckbox')}
+                      </span>
+                      <span className="block mono text-[11px] mt-0.5 break-all" style={{ color: 'var(--text-muted)' }}>
+                        {deleteModal.attachmentToDelete.relPath}
+                      </span>
+                    </span>
+                  </label>
+                  {deleteModal.attachmentToDelete.sharedByOthers && (
+                    <div className="text-[11px]" style={{ color: 'var(--accent-amber)' }}>
+                      {t('raw.deleteAttachmentSharedNote', {
+                        files: (deleteModal.attachmentToDelete.sharedBy ?? []).join(', ')
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             <div className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
               {t('raw.deleteSafetyNote')}
@@ -567,6 +707,125 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
               </button>
               <button onClick={() => void handleConfirmDelete()} className="px-4 py-1.5 rounded-lg text-white font-medium" style={{ backgroundColor: 'var(--accent-red)' }}>
                 {t('raw.confirmDeleteBtn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Single File / URL Ingest Preview Modal */}
+      {ingestModal && (
+        <RawIngestModal
+          mode={ingestModal.mode}
+          initialPreview={ingestModal.preview}
+          existingDirs={existingRawDirs}
+          onClose={() => setIngestModal(null)}
+          onToast={onToast}
+          onCommitted={(relPath, attachmentRelPath) => {
+            setIngestModal(null)
+            void loadTree()
+            void openRawFile(relPath, true)
+            onToast(
+              attachmentRelPath
+                ? t('raw.ingest.savedWithAttachmentToast', { relPath })
+                : t('raw.ingest.savedToast', { relPath })
+            )
+          }}
+        />
+      )}
+
+      {/* Batch Import Summary Modal */}
+      {batchResult && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div
+            className="w-full max-w-[560px] max-h-[80vh] rounded-2xl border flex flex-col shadow-2xl overflow-hidden text-xs"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+          >
+            <div
+              className="px-5 py-3.5 border-b flex items-center justify-between"
+              style={{ borderColor: 'var(--border-main)' }}
+            >
+              <h3 className="font-semibold text-[15px]">{t('raw.ingest.batchTitle')}</h3>
+              <button onClick={() => setBatchResult(null)} className="p-1 rounded-lg hover:opacity-75">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 overflow-y-auto">
+              <div className="flex flex-wrap gap-3 text-xs">
+                <span style={{ color: 'var(--accent-green)' }}>
+                  {t('raw.ingest.batchSuccess', { count: batchResult.successCount })}
+                </span>
+                {batchResult.warningCount > 0 && (
+                  <span style={{ color: 'var(--accent-amber)' }}>
+                    {t('raw.ingest.batchWarning', { count: batchResult.warningCount })}
+                  </span>
+                )}
+                {batchResult.errorCount > 0 && (
+                  <span style={{ color: 'var(--accent-red)' }}>
+                    {t('raw.ingest.batchError', { count: batchResult.errorCount })}
+                  </span>
+                )}
+              </div>
+              <div className="space-y-2">
+                {batchResult.items.map((it, idx) => (
+                  <div
+                    key={`${it.sourcePath}-${idx}`}
+                    className="p-2.5 rounded-xl border space-y-1"
+                    style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-medium truncate">
+                        {it.status === 'ok' && (
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-green)' }} />
+                        )}
+                        {it.status === 'warning' && (
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-amber)' }} />
+                        )}
+                        {it.status === 'error' && (
+                          <XCircle className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-red)' }} />
+                        )}
+                        <span className="truncate">{it.sourceName}</span>
+                      </span>
+                      {it.relPath && (
+                        <button
+                          onClick={() => {
+                            const target = it.relPath!
+                            setBatchResult(null)
+                            void openRawFile(target, true)
+                          }}
+                          className="text-[11px] font-medium shrink-0 hover:underline"
+                          style={{ color: 'var(--accent-blue)' }}
+                        >
+                          {t('raw.ingest.openImportedBtn')}
+                        </button>
+                      )}
+                    </div>
+                    {it.relPath && (
+                      <div className="mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        → {it.relPath}
+                      </div>
+                    )}
+                    {it.warnings?.map((w, wi) => (
+                      <div key={wi} className="text-[11px]" style={{ color: 'var(--accent-amber)' }}>
+                        {w.message}
+                      </div>
+                    ))}
+                    {it.error && (
+                      <div className="text-[11px]" style={{ color: 'var(--accent-red)' }}>
+                        {it.error}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t flex justify-end" style={{ borderColor: 'var(--border-main)' }}>
+              <button
+                onClick={() => setBatchResult(null)}
+                className="px-4 py-1.5 rounded-lg text-white font-medium"
+                style={{ backgroundColor: 'var(--accent-blue)' }}
+              >
+                {t('common.close')}
               </button>
             </div>
           </div>

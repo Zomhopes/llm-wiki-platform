@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-全自包含的 macOS（Apple Silicon `arm64`）本地个人知识库运维与编排桌面平台。
+全自包含的 **macOS（Apple Silicon `arm64`）** 与 **Windows（`x64`）** 本地个人知识库运维与编排桌面平台。
 
 基于 **「本地算法主干（0 Token · 毫秒级）+ 内置 [OpenCode](https://github.com/anomalyco/opencode) AI 引擎（按需显式触发）」** 双引擎架构，并深度集成 **[Milkdown](https://github.com/Milkdown/milkdown)**（`@milkdown/crepe`）所见即所得编辑器，兼容 Karpathy LLM Wiki v2.2 知识库目录规范与 Obsidian Vault，在保证隐私安全与零后台 Token 消耗的前提下，实现 `raw/` 原始资料自动摄取、方案 A 级联清理、断链/健康体检、所见即所得双模编辑与 AI 深度精修。
 
@@ -16,6 +16,9 @@
   - 使用 macOS 原生递归 `fs.watch(..., { recursive: true, persistent: false })` 监听 `raw/` 与 `wiki/`（全库仅 2 个句柄，彻底避免数千子目录导致 `Cmd + Q` 阻塞挂死）。
   - 支持 **自动防抖联动** 与 **手动暂存队列** 双模式、3 秒自操作防回环抑制、可配置等待防抖时间（2/5/10/30 秒）与大批量变更溢出暂停保护（默认 20 个，可自定义）。
   - 新增或修改 `raw/*.md` 自动生成 `wiki/sources/` 来源摘要页（避免覆写手写源页），按词边界匹配向关联实体/概念页插入 `<!-- src:... -->` 锚点，并在修改后自动回收过期旧锚点。
+- **多源资料摄取与原件归档（`v1.0.13`）**：
+  - 支持直接**抓取公开网页 URL**（轻量 HTTP `fetch` + DNS 级 SSRF 拦截，遇 JS 动态渲染 SPA 自动降级至独立沙箱隐藏窗口提取）以及拖入/选择本地 **PDF / DOCX / PPTX / XLSX / HTML / TXT** 一键转换为带标准 YAML Frontmatter 的 `raw/*.md`（单文件/URL 先预览微调，多文件批量直转汇总，重名自动递增防覆盖）。
+  - 本地文档原件自动归档至 `raw/_attachments/`（系统级固定忽略监听与扫描），支持一键打开/定位原件，并在方案 A 删除预览与回收站恢复中提供原件共享检测与可选同步软删/恢复。
 - **方案 A 级联删除与老页安全防护**：支持新建 `raw/*.md` 防重名静默覆写保护；删除 `raw/*.md` 时自动软删至平台回收站，按用户自定义忽略目录过滤后安全清理单源 `wiki/sources/` 页（防止跨子目录同名误删）与对应 `<!-- src:... -->` 锚点块；**对无锚点的老页面残句绝不盲删**，标记交由 AI 语义精修处理。
 - **内置体检与本地检索**：
   - **断链检测 v5**（四重防护、同页 `#锚点` 与相对 `wiki/` 路径兼容、路径穿越拦截）、Frontmatter/类型结构健康检查、同名页感知孤儿页识别、启发式同义合并候选（过滤版本变体并支持高关联出链跨语言召回）、覆盖率盲区分析。
@@ -42,14 +45,20 @@
 
 ---
 
-## 下载安装（macOS Apple Silicon `arm64`）
+## 下载安装（macOS Apple Silicon `arm64` & Windows `x64`）
 
+### macOS（Apple Silicon `arm64`）
 1. 前往 [GitHub Releases](https://github.com/Zomhopes/llm-wiki-platform/releases) 下载 `LLM Wiki Platform-<version>-arm64.dmg`（由 GitHub Actions 云端自动构建并附带 `.sha256` 校验文件）。
 2. 将 **LLM Wiki Platform.app** 拖入 `/Applications`。
 3. **首次打开未签名应用提示处理**：因目前未配置付费 Apple Developer 签名公证（`identity: null`），首次打开如遇 macOS Gatekeeper 提示「无法验证开发者」或「已损坏」，请在终端执行一次以下命令：
    ```bash
    xattr -cr "/Applications/LLM Wiki Platform.app"
    ```
+
+### Windows（`x64`）
+1. 前往 [GitHub Releases](https://github.com/Zomhopes/llm-wiki-platform/releases) 下载 `LLM Wiki Platform Setup <version>-x64.exe`（全自包含 NSIS 安装包，已内置 `opencode.exe`、`ripgrep` 与 `MinGit`）。
+2. 如遇 Windows SmartScreen 未签名提示，点击「更多信息 → 仍要运行」即可。
+3. 可在 PowerShell 中运行 `Get-FileHash "LLM Wiki Platform Setup <version>-x64.exe" -Algorithm SHA256` 对照 `.sha256` 文件校验完整性。
 
 ---
 
@@ -108,6 +117,7 @@ pnpm run dist:mac
 
 - **[OpenCode](https://github.com/anomalyco/opencode)**（`MIT License`）— 由 **[Anomaly](https://github.com/anomalyco)** 团队及开源社区贡献者打造。为本项目提供内置按需 AI 协作引擎（`opencode` CLI）、权限隔离的两段式提案工作流以及 330+ 内置服务商目录。
 - **[Milkdown](https://github.com/Milkdown/milkdown)**（`MIT License`）— 由 **[Saul Mirone](https://github.com/Saul-Mirone)** 及开源社区贡献者打造。通过 `@milkdown/crepe` 为本项目提供优雅、流畅的所见即所得 Markdown 编辑体验，并与 CodeMirror 6 共同组成双模编辑器。
+- **[Defuddle](https://github.com/kepano/defuddle)**（`MIT License`）— 由 **[Steph Ango (`kepano`)](https://github.com/kepano)** 及社区贡献者打造。为本项目提供现代网页与 HTML 正文提取转 Markdown 能力，并与 **[Mammoth](https://github.com/mwilliamson/mammoth.js)**、**[unpdf](https://github.com/unjs/unpdf)**、**[Turndown](https://github.com/mixmark-io/turndown)**、**[JSZip](https://github.com/Stuk/jszip)** 共同组成零 Token 本地多源文档转换引擎。
 
 同时感谢：
 - **Andrej Karpathy** 提出的 **LLM Wiki** 个人知识库工作流理念。
@@ -117,5 +127,5 @@ pnpm run dist:mac
 ## 开源协议与更多文档
 
 - 本项目基于 [MIT License](./LICENSE) 开源。
-- 完整更新日志见 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)（英文版见 [CHANGELOG.md](./CHANGELOG.md)，当前版本 `v1.0.12`）。
+- 完整更新日志见 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)（英文版见 [CHANGELOG.md](./CHANGELOG.md)，当前版本 `v1.0.13`）。
 - 架构边界与开发维护规范见 [AGENTS.md](./AGENTS.md)。

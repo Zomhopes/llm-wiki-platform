@@ -6,8 +6,9 @@ English | [简体中文](./README.zh-CN.md)
 [![Release](https://img.shields.io/github/v/release/Zomhopes/llm-wiki-platform?label=Release)](https://github.com/Zomhopes/llm-wiki-platform/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-black.svg)](https://github.com/Zomhopes/llm-wiki-platform/releases)
+[![Platform: Windows x64](https://img.shields.io/badge/Windows-x64%20(NSIS)-0078D6.svg)](https://github.com/Zomhopes/llm-wiki-platform/releases)
 
-A local-first desktop workbench for **macOS (Apple Silicon `arm64`)** designed to maintain, audit, edit, and evolve personal knowledge bases compatible with **Karpathy's LLM Wiki v2.2** structure and **Obsidian Vaults**.
+A local-first desktop workbench for **macOS (Apple Silicon `arm64`)** and **Windows (`x64`)** designed to maintain, audit, edit, and evolve personal knowledge bases compatible with **Karpathy's LLM Wiki v2.2** structure and **Obsidian Vaults**.
 
 Built on a dual-engine architecture: a **deterministic zero-token local engine** for daily ingestion, link checking, and search, paired with two core open-source foundations — **[OpenCode](https://github.com/anomalyco/opencode)** (on-demand AI engine with strict read-only proposal confirmation and per-file atomic rollback) and **[Milkdown](https://github.com/Milkdown/milkdown)** (`@milkdown/crepe` WYSIWYG Markdown editor).
 
@@ -23,6 +24,9 @@ Built on a dual-engine architecture: a **deterministic zero-token local engine**
   - Uses macOS native recursive `fs.watch(..., { recursive: true, persistent: false })` on `raw/` and `wiki/` (only 2 file handles across thousands of files, avoiding `Cmd + Q` shutdown hangs).
   - Supports **Auto-Debounce Sync** and **Manual Staged Queue** modes, self-edit loop suppression, configurable debounce intervals (`2s / 5s / 10s / 30s`), and bulk-change overflow protection.
   - Automatically generates `wiki/sources/` summaries for new or updated `raw/*.md` files (preserving hand-written source pages), injects `<!-- src:... -->` provenance anchors using word-boundary matching, and cleans up stale anchors when raw files change.
+- **Multi-Source Raw Ingestion & Original Archiving (`v1.0.13`)**:
+  - Clip public web URLs (lightweight HTTP `fetch` with SSRF protection + automatic sandboxed hidden-browser fallback for JS-rendered SPA pages) and import local **PDF / DOCX / PPTX / XLSX / HTML / TXT** documents directly into clean `raw/*.md` with standardized YAML Frontmatter.
+  - Original local documents are archived to `raw/_attachments/` (system-ignored from `raw/` watching), accessible in one click from the Raw Manager, and integrated into Option A delete previews & Trash restore with shared-reference protection.
 - **Safe Cascading Deletion**: Protects against silent overwrites when creating `raw/*.md`; deleting raw files soft-deletes them into the platform trash, safely removes single-source `wiki/sources/` pages and `<!-- src:... -->` blocks, and flags unanchored legacy sentences for manual/AI review instead of blind deletion.
 - **Diagnostics & Full-Text Search**:
   - **Broken Link Checker v5** (same-page `#anchor` and relative `wiki/` resolution, path-traversal protection), Frontmatter/structure health audits, duplicate-aware orphan detection, heuristic synonym candidate detection, and coverage gap analysis.
@@ -51,15 +55,22 @@ Built on a dual-engine architecture: a **deterministic zero-token local engine**
 
 ---
 
-## Installation (macOS Apple Silicon `arm64`)
+## Installation (macOS Apple Silicon `arm64` & Windows `x64`)
 
+### macOS (Apple Silicon `arm64`)
 1. Download `LLM Wiki Platform-<version>-arm64.dmg` (and optional `.sha256` checksum) from [GitHub Releases](https://github.com/Zomhopes/llm-wiki-platform/releases).
 2. Drag **LLM Wiki Platform.app** into `/Applications`.
 3. **First-launch Gatekeeper note**: Because this open-source build is currently not signed with a paid Apple Developer certificate (`identity: null`), macOS may show *"cannot be opened because the developer cannot be verified"* or *"is damaged"*. Run the following command once after copying to `/Applications`:
    ```bash
    xattr -cr "/Applications/LLM Wiki Platform.app"
    ```
-   *(All release `.dmg` artifacts are built transparently in GitHub Actions on `macos-latest` with `.sha256` checksums attached.)*
+
+### Windows (`x64`)
+1. Download and run `LLM Wiki Platform Setup <version>-x64.exe` (self-contained installer with bundled `opencode.exe`, `ripgrep`, and `MinGit`) from [GitHub Releases](https://github.com/Zomhopes/llm-wiki-platform/releases).
+2. If Windows SmartScreen prompts for an unsigned open-source installer, click **More info → Run anyway**.
+3. Verify integrity in PowerShell with `Get-FileHash "LLM Wiki Platform Setup <version>-x64.exe" -Algorithm SHA256` against the `.sha256` file.
+
+*(All release artifacts are built transparently in GitHub Actions on `macos-latest` and `windows-latest` with `.sha256` checksums attached.)*
 
 ---
 
@@ -129,6 +140,7 @@ This project would not be possible without the outstanding work of the open-sour
 
 - **[OpenCode](https://github.com/anomalyco/opencode)** (`MIT License`) — Created by **[Anomaly](https://github.com/anomalyco)** and the OpenCode contributors. Powers our on-demand AI collaboration engine (`opencode` CLI), permission-isolated read-only proposal workflow, and built-in catalog of 330+ AI providers.
 - **[Milkdown](https://github.com/Milkdown/milkdown)** (`MIT License`) — Created by **[Saul Mirone](https://github.com/Saul-Mirone)** and the Milkdown contributors. Powers our built-in WYSIWYG Markdown editor via `@milkdown/crepe`, delivering a smooth, extensible writing experience alongside CodeMirror 6.
+- **[Defuddle](https://github.com/kepano/defuddle)** (`MIT License`) — Created by **[Steph Ango (`kepano`)](https://github.com/kepano)** and contributors. Powers clean web & HTML content extraction to Markdown, alongside **[Mammoth](https://github.com/mwilliamson/mammoth.js)**, **[unpdf](https://github.com/unjs/unpdf)**, **[Turndown](https://github.com/mixmark-io/turndown)**, and **[JSZip](https://github.com/Stuk/jszip)** for zero-token local document conversion.
 
 We also gratefully acknowledge:
 - **Andrej Karpathy** for inspiring the **LLM Wiki** knowledge-base workflow pattern.

@@ -2,6 +2,20 @@
 
 > For detailed Chinese release notes, see [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md).
 
+## [1.0.13] - 2026-12-05
+
+### Added
+- **Multi-Source Raw Ingestion (Web URL + PDF / DOCX / PPTX / XLSX / HTML / TXT → `raw/*.md`)**:
+  - Added pure-JS/TS local conversion engine (`src/main/services/raw-ingest.ts`) powered by `defuddle` + `linkedom` (web/HTML), `mammoth` + `turndown` + GFM (DOCX), `unpdf` (PDF with low-text scanned-PDF warning detection), and `jszip` (PPTX slides & XLSX Markdown tables) — zero native binary build dependencies and zero background token spend.
+  - Added **Clip Web URL** with two-stage extraction: lightweight HTTP `fetch` with strict `http/https` + DNS SSRF protection, automatically falling back to an ephemeral sandboxed hidden Electron window for JS-rendered SPA pages.
+  - Added smart dual-channel import in `RawManagerPage`: single non-`.md` file or URL opens `RawIngestModal` for title/folder/filename/Markdown preview and editing; multi-file drop/pick runs batch conversion with a structured result summary and automatic numeric suffix collision avoidance.
+- **Original File Archiving (`raw/_attachments/`) & Option A Trash Integration**:
+  - Automatically archives imported original local documents into `raw/_attachments/` (system-ignored from `raw/` watching/scanning) and writes `attachment` into the generated `.md` Frontmatter; `RawManagerPage` provides one-click **Open Original** and **Reveal Original File** actions.
+  - Extended `previewRawDeleteImpact`, `softDeleteRawFile`, and `restoreTrashItem` with shared-reference detection and an opt-in checkbox (checked by default when unshared) to soft-delete and restore archived original files alongside their `.md` counterparts.
+- **Windows (`x64`) Support & Dual-Platform Automated Releases**:
+  - Merged self-contained Windows `x64` runtime support (bundled `opencode.exe`, `ripgrep`, `MinGit`, NSIS installer, and multi-resolution `build/icon.ico`) into `main`.
+  - Upgraded `.github/workflows/release.yml` to build and publish both **macOS Apple Silicon (`.dmg`)** and **Windows `x64` (`Setup.exe`)** with SHA-256 checksums and bilingual release notes on every version tag.
+
 ## [1.0.12] - 2026-12-03
 
 ### Added

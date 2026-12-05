@@ -1,4 +1,4 @@
-name: Release macOS DMG
+name: Release macOS & Windows
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  release-mac-arm64:
+  build-mac-arm64:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -41,7 +41,6 @@ jobs:
         run: pnpm run dist:mac
 
       - name: Verify DMG & Generate SHA-256 checksum
-        id: dmg
         run: |
           DMG_PATH="$(find release -maxdepth 1 -name '*.dmg' | head -n 1)"
           if [ -z "$DMG_PATH" ] || [ ! -f "$DMG_PATH" ]; then
@@ -52,19 +51,90 @@ jobs:
           "/tmp/llmwiki-dmg-check/LLM Wiki Platform.app/Contents/Resources/bin/opencode" --version
           hdiutil detach /tmp/llmwiki-dmg-check
           shasum -a 256 "$DMG_PATH" > "${DMG_PATH}.sha256"
-          echo "dmg_path=$DMG_PATH" >> "$GITHUB_OUTPUT"
-          echo "sha_path=${DMG_PATH}.sha256" >> "$GITHUB_OUTPUT"
-          echo "dmg_name=$(basename "$DMG_PATH")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-mac-arm64
+          path: |
+            release/*.dmg
+            release/*.dmg.sha256
+
+  build-win-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch self-contained Windows x64 runtime (opencode + ripgrep + MinGit)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm run fetch:win-runtime
+
+      - name: Typecheck & Unit tests
+        run: pnpm run typecheck && pnpm test
+
+      - name: Package Windows x64 NSIS Installer
+        run: pnpm run build && pnpm exec electron-builder --win nsis --x64 --publish never -c.win.signAndEditExecutable=true
+
+      - name: Verify bundled opencode.exe & Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          & "release/win-unpacked/resources/bin/opencode.exe" --version
+          $exe = Get-ChildItem -Path "release" -Filter "LLM Wiki Platform Setup *-x64.exe" | Select-Object -First 1
+          if (-not $exe) {
+            Write-Error "ERROR: Windows NSIS installer not found in release/"
+            exit 1
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $exe.FullName).Hash.ToLower()
+          "$hash  $($exe.Name)" | Out-File -FilePath "$($exe.FullName).sha256" -Encoding ascii -NoNewline
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-win-x64
+          path: |
+            release/LLM Wiki Platform Setup *-x64.exe
+            release/LLM Wiki Platform Setup *-x64.exe.sha256
+
+  publish-release:
+    needs: [build-mac-arm64, build-win-x64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
 
       - name: Generate bilingual release notes
         run: |
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
-          DMG_NAME="${{ steps.dmg.outputs.dmg_name }}"
+          DMG_NAME="$(basename "$(find dist-artifacts -maxdepth 1 -name '*.dmg' | head -n 1)")"
+          WIN_NAME="$(basename "$(find dist-artifacts -maxdepth 1 -name '*.exe' | head -n 1)")"
           node -e '
             const fs = require("node:fs");
             const ver = process.argv[1];
             const dmgName = process.argv[2];
+            const winName = process.argv[3];
             function extractSection(file, version) {
               if (!fs.existsSync(file)) return "";
               const text = fs.readFileSync(file, "utf-8");
@@ -77,31 +147,43 @@ jobs:
             const zh = extractSection("CHANGELOG.zh-CN.md", ver);
             const parts = [
               `## English`,
-              en || `- Release \`v${ver}\` for macOS Apple Silicon (\`arm64\`).`,
+              en || `- Release \`v${ver}\` for macOS Apple Silicon (\`arm64\`) and Windows (\`x64\`).`,
               ``,
-              `### Installation & Verification (macOS Apple Silicon)`,
+              `### Installation & Verification`,
+              `**macOS (Apple Silicon \`arm64\`)**:`,
               `1. Download \`${dmgName}\` and drag **LLM Wiki Platform.app** into \`/Applications\`.`,
               `2. Because this open-source build is unsigned (\`identity: null\`), run once if macOS Gatekeeper blocks launch:`,
               `   \`\`\`bash`,
               `   xattr -cr "/Applications/LLM Wiki Platform.app"`,
               `   \`\`\``,
-              `3. Verify integrity with \`${dmgName}.sha256\`: \`shasum -a 256 -c "${dmgName}.sha256"\``,
+              `3. Verify checksum: \`shasum -a 256 -c "${dmgName}.sha256"\``,
+              ``,
+              `**Windows (\`x64\`)**:`,
+              `1. Download and run \`${winName}\` (self-contained installer with bundled OpenCode, ripgrep & MinGit).`,
+              `2. If Windows SmartScreen prompts for an unsigned open-source installer, click **More info → Run anyway**.`,
+              `3. Verify checksum in PowerShell: \`Get-FileHash "${winName}" -Algorithm SHA256\``,
               ``,
               `---`,
               ``,
               `## 简体中文`,
-              zh || `- macOS Apple Silicon (\`arm64\`) \`v${ver}\` 正式发布。`,
+              zh || `- macOS Apple Silicon (\`arm64\`) 与 Windows (\`x64\`) \`v${ver}\` 同步发布。`,
               ``,
-              `### 安装与校验说明（macOS Apple Silicon）`,
+              `### 安装与校验说明`,
+              `**macOS（Apple Silicon \`arm64\`）**：`,
               `1. 下载 \`${dmgName}\`，将 **LLM Wiki Platform.app** 拖入 \`/Applications\`。`,
               `2. 因当前开源构建未配置 Apple Developer 签名公证（\`identity: null\`），首次打开如遇 Gatekeeper 拦截，请在终端执行一次：`,
               `   \`\`\`bash`,
               `   xattr -cr "/Applications/LLM Wiki Platform.app"`,
               `   \`\`\``,
-              `3. 可使用附带的 \`${dmgName}.sha256\` 校验安装包完整性：\`shasum -a 256 -c "${dmgName}.sha256"\``
+              `3. 校验安装包完整性：\`shasum -a 256 -c "${dmgName}.sha256"\``,
+              ``,
+              `**Windows（\`x64\`）**：`,
+              `1. 下载并运行 \`${winName}\`（全自包含安装包，已内置 OpenCode、ripgrep 与 MinGit）。`,
+              `2. 如遇 Windows SmartScreen 未签名提示，点击「更多信息 → 仍要运行」即可。`,
+              `3. 可在 PowerShell 中执行 \`Get-FileHash "${winName}" -Algorithm SHA256\` 对照 \`.sha256\` 校验。`
             ];
             fs.writeFileSync("/tmp/release-notes.md", parts.join("\n") + "\n", "utf-8");
-          ' "$VER" "$DMG_NAME"
+          ' "$VER" "$DMG_NAME" "$WIN_NAME"
 
       - name: Publish GitHub Release
         env:
@@ -110,9 +192,9 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "LLM Wiki Platform $TAG" --notes-file /tmp/release-notes.md
-            gh release upload "$TAG" "${{ steps.dmg.outputs.dmg_path }}" "${{ steps.dmg.outputs.sha_path }}" --clobber
+            gh release upload "$TAG" dist-artifacts/* --clobber
           else
-            gh release create "$TAG" "${{ steps.dmg.outputs.dmg_path }}" "${{ steps.dmg.outputs.sha_path }}" \
+            gh release create "$TAG" dist-artifacts/* \
               --title "LLM Wiki Platform $TAG" \
               --notes-file /tmp/release-notes.md
           fi

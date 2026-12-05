@@ -25,6 +25,9 @@ import type {
   OpenCodeApiStyle,
   OpenCodeConfigData,
   OpenCodeTemplate,
+  RawBatchImportItemResult,
+  RawBatchImportResult,
+  RawIngestCommitInput,
   RunOpenCodeTaskInput,
   SaveCustomOpenCodeTaskInput,
   WorkspaceInfo
@@ -38,6 +41,7 @@ import {
 import {
   assertInsideVault,
   assertMaintenanceWritable,
+  assertRawAttachmentPath,
   assertRawMarkdownPath,
   emptyTrash,
   listSnapshots,
@@ -49,7 +53,15 @@ import {
   restoreSnapshot,
   setDefaultMaxSnapshots
 } from './services/safety'
-import { restoreSyntaxFromCrepe, serializeMarkdownDoc } from './services/markdown-codec'
+import { parseMarkdownDoc, restoreSyntaxFromCrepe, serializeMarkdownDoc } from './services/markdown-codec'
+import {
+  archiveRawAttachment,
+  assertSafePublicUrl,
+  convertLocalFileToMarkdown,
+  fetchWebUrlToMarkdown,
+  isSupportedIngestFile,
+  resolveUniqueRawMarkdownRel
+} from './services/raw-ingest'
 import {
   appendManualLogEntry,
   applyIndexSync,
@@ -586,7 +598,15 @@ function registerIpcHandlers(): void {
     const opts: Electron.OpenDialogOptions = {
       title: translate(settings.language, 'main.dialog.pickRawFilesTitle'),
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Markdown', extensions: ['md'] }]
+      filters: [
+        {
+          name: translate(settings.language, 'main.dialog.filterSupportedDocs'),
+          extensions: ['md', 'pdf', 'docx', 'pptx', 'xlsx', 'html', 'htm', 'txt']
+        },
+        { name: 'Markdown', extensions: ['md'] },
+        { name: 'Documents (PDF/Office)', extensions: ['pdf', 'docx', 'pptx', 'xlsx'] },
+        { name: 'HTML / Text', extensions: ['html', 'htm', 'txt'] }
+      ]
     }
     const res =
       mainWindow && !mainWindow.isDestroyed()
@@ -796,17 +816,197 @@ function registerIpcHandlers(): void {
       return uploaded
     })
   )
+  const renderWebPageInHiddenWindow = async (targetUrl: string): Promise<string> => {
+    const safeUrl = await assertSafePublicUrl(targetUrl, settings.language)
+    const win = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 900,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        partition: 'ingest-ephemeral'
+      }
+    })
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', (ev, navUrl) => {
+      try {
+        const u = new URL(navUrl)
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+          ev.preventDefault()
+        }
+      } catch {
+        ev.preventDefault()
+      }
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error(translate(settings.language, 'main.err.ingestFetchTimeout')))
+        }, 15_000)
+        win.webContents.once('did-finish-load', () => {
+          setTimeout(() => {
+            clearTimeout(timer)
+            resolve()
+          }, 1200)
+        })
+        win.webContents.once('did-fail-load', (_ev, _code, desc) => {
+          clearTimeout(timer)
+          reject(new Error(desc || 'Load failed'))
+        })
+        void win.loadURL(safeUrl.toString()).catch((err) => {
+          clearTimeout(timer)
+          reject(err)
+        })
+      })
+      const html = await win.webContents.executeJavaScript('document.documentElement.outerHTML', true)
+      return typeof html === 'string' ? html : ''
+    } finally {
+      if (!win.isDestroyed()) {
+        win.destroy()
+      }
+    }
+  }
+
+  ipcMain.handle('raw:previewUrlIngest', (_e, url: string) =>
+    fetchWebUrlToMarkdown(url, {
+      language: settings.language,
+      renderHtmlFallback: renderWebPageInHiddenWindow
+    })
+  )
+
+  ipcMain.handle('raw:previewFileIngest', (_e, sourcePath: string) =>
+    convertLocalFileToMarkdown(sourcePath, settings.language)
+  )
+
+  ipcMain.handle('raw:commitIngest', (_e, input: RawIngestCommitInput) =>
+    globalWriteQueue.run(async () => {
+      const ws = getActiveWorkspace()
+      const targetRel = resolveUniqueRawMarkdownRel(
+        ws.path,
+        input.targetDirRel || 'raw/uploads',
+        input.fileName,
+        settings.ignoredRawDirs
+      )
+      let attachmentRelPath: string | undefined
+      let finalMarkdown = input.markdown
+      if (input.sourceFilePath) {
+        attachmentRelPath = archiveRawAttachment(ws.path, input.sourceFilePath)
+        const parsed = parseMarkdownDoc(finalMarkdown)
+        const nextFm = {
+          ...parsed.frontmatter,
+          attachment: attachmentRelPath
+        }
+        finalMarkdown = serializeMarkdownDoc(nextFm, parsed.body)
+      }
+      rawWatcher.suppressPath(targetRel)
+      const writtenRel = writeRawMarkdownFile(ws.path, targetRel, finalMarkdown, settings.ignoredRawDirs)
+      rawWatcher.ensureRawWatcher()
+      rawWatcher.enqueue(writtenRel, 'added')
+      const detail = readRawFileDetail(stateDir, ws.id, ws.path, writtenRel, settings.ignoredRawDirs)
+      return { detail, ...(attachmentRelPath ? { attachmentRelPath } : {}) }
+    })
+  )
+
+  ipcMain.handle('raw:importFilesBatch', (_e, targetDirRel: string, sourcePaths: string[]) =>
+    globalWriteQueue.run(async (): Promise<RawBatchImportResult> => {
+      const ws = getActiveWorkspace()
+      const items: RawBatchImportItemResult[] = []
+      let successCount = 0
+      let warningCount = 0
+      let errorCount = 0
+
+      for (const src of sourcePaths) {
+        const sourceName = path.basename(src)
+        try {
+          if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
+            throw new Error(translate(settings.language, 'main.err.rawSourceMissing', { name: sourceName }))
+          }
+          if (src.toLowerCase().endsWith('.md')) {
+            const targetRel = resolveUniqueRawMarkdownRel(
+              ws.path,
+              targetDirRel || 'raw/uploads',
+              sourceName,
+              settings.ignoredRawDirs
+            )
+            const content = fs.readFileSync(src, 'utf-8')
+            rawWatcher.suppressPath(targetRel)
+            const written = writeRawMarkdownFile(ws.path, targetRel, content, settings.ignoredRawDirs)
+            rawWatcher.ensureRawWatcher()
+            rawWatcher.enqueue(written, 'added')
+            successCount++
+            items.push({ sourcePath: src, sourceName, status: 'ok', relPath: written })
+          } else if (isSupportedIngestFile(src)) {
+            const preview = await convertLocalFileToMarkdown(src, settings.language)
+            const attachmentRelPath = archiveRawAttachment(ws.path, src)
+            const parsed = parseMarkdownDoc(preview.markdown)
+            const finalMarkdown = serializeMarkdownDoc(
+              { ...parsed.frontmatter, attachment: attachmentRelPath },
+              parsed.body
+            )
+            const targetRel = resolveUniqueRawMarkdownRel(
+              ws.path,
+              targetDirRel || 'raw/uploads',
+              preview.suggestedFileName,
+              settings.ignoredRawDirs
+            )
+            rawWatcher.suppressPath(targetRel)
+            const written = writeRawMarkdownFile(ws.path, targetRel, finalMarkdown, settings.ignoredRawDirs)
+            rawWatcher.ensureRawWatcher()
+            rawWatcher.enqueue(written, 'added')
+            const hasWarn = preview.warnings.length > 0
+            if (hasWarn) warningCount++
+            else successCount++
+            items.push({
+              sourcePath: src,
+              sourceName,
+              status: hasWarn ? 'warning' : 'ok',
+              relPath: written,
+              attachmentRelPath,
+              ...(hasWarn ? { warnings: preview.warnings } : {})
+            })
+          } else {
+            throw new Error(translate(settings.language, 'main.err.rawUnsupportedExt', { name: sourceName }))
+          }
+        } catch (err: unknown) {
+          errorCount++
+          items.push({
+            sourcePath: src,
+            sourceName,
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err)
+          })
+        }
+      }
+
+      return { items, successCount, warningCount, errorCount }
+    })
+  )
+
+  ipcMain.handle('raw:openAttachment', async (_e, relPath: string) => {
+    const ws = getActiveWorkspace()
+    const abs = assertRawAttachmentPath(ws.path, relPath)
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      throw new Error(translate(settings.language, 'main.err.rawAttachmentMissing', { relPath }))
+    }
+    const openErr = await shell.openPath(abs)
+    if (openErr) {
+      throw new Error(openErr)
+    }
+  })
+
   ipcMain.handle('raw:previewDelete', (_e, relPath: string) =>
     previewRawDeleteImpact(getActiveWorkspace().path, relPath, settings.ignoredRawDirs)
   )
-  ipcMain.handle('raw:deleteFile', (_e, relPath: string) =>
+  ipcMain.handle('raw:deleteFile', (_e, relPath: string, opts?: { deleteAttachment?: boolean }) =>
     globalWriteQueue.run(async () => {
       const ws = getActiveWorkspace()
       const realRoot = resolveRealOrLexical(ws.path)
       const abs = assertRawMarkdownPath(realRoot, relPath, settings.ignoredRawDirs)
       const cleanRel = normalizeRelPath(path.relative(realRoot, abs))
       rawWatcher.suppressPath(cleanRel)
-      const item = deleteRawFileToTrash(stateDir, ws.id, ws.path, cleanRel, settings.ignoredRawDirs)
+      const item = deleteRawFileToTrash(stateDir, ws.id, ws.path, cleanRel, settings.ignoredRawDirs, opts)
       rawWatcher.enqueue(item.originalRelPath, 'deleted')
       return item
     })

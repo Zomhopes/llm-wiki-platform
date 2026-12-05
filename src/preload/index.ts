@@ -9,6 +9,7 @@ import type {
   OpenCodeConfigData,
   OpenCodeStreamEvent,
   OpenCodeTemplate,
+  RawIngestCommitInput,
   RunOpenCodeTaskInput,
   SaveCustomOpenCodeTaskInput,
   SyncQueueItem,
@@ -67,8 +68,15 @@ const api: ElectronAPI = {
   ) => ipcRenderer.invoke('raw:saveFile', relPath, content, opts),
   uploadRawFiles: (targetDirRel: string, sourcePaths: string[]) =>
     ipcRenderer.invoke('raw:uploadFiles', targetDirRel, sourcePaths),
+  previewRawUrlIngest: (url: string) => ipcRenderer.invoke('raw:previewUrlIngest', url),
+  previewRawFileIngest: (sourcePath: string) => ipcRenderer.invoke('raw:previewFileIngest', sourcePath),
+  commitRawIngest: (input: RawIngestCommitInput) => ipcRenderer.invoke('raw:commitIngest', input),
+  importRawFilesBatch: (targetDirRel: string, sourcePaths: string[]) =>
+    ipcRenderer.invoke('raw:importFilesBatch', targetDirRel, sourcePaths),
+  openRawAttachment: (relPath: string) => ipcRenderer.invoke('raw:openAttachment', relPath),
   previewRawDelete: (relPath: string) => ipcRenderer.invoke('raw:previewDelete', relPath),
-  deleteRawFile: (relPath: string) => ipcRenderer.invoke('raw:deleteFile', relPath),
+  deleteRawFile: (relPath: string, opts?: { deleteAttachment?: boolean }) =>
+    ipcRenderer.invoke('raw:deleteFile', relPath, opts),
   scanExternalRaw: () => ipcRenderer.invoke('raw:scanExternal'),
   getSyncQueue: () => ipcRenderer.invoke('raw:getQueue'),
   flushSyncQueue: () => ipcRenderer.invoke('raw:flushQueue'),

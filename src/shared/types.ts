@@ -226,11 +226,70 @@ export interface RawFileDetail {
   citations: { name: string; relPath: string; hasAnchor: boolean }[]
 }
 
+export type RawIngestSourceType = 'web' | 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'html' | 'txt'
+export type RawIngestWarningCode =
+  | 'spa_fallback'
+  | 'scanned_pdf_suspected'
+  | 'empty_content'
+  | 'truncated_content'
+
+export interface RawIngestWarning {
+  code: RawIngestWarningCode
+  message: string
+}
+
+export interface RawIngestPreviewResult {
+  sourceType: RawIngestSourceType
+  title: string
+  suggestedFileName: string
+  suggestedDirRel: string
+  frontmatter: Record<string, unknown>
+  body: string
+  markdown: string
+  charCount: number
+  pageCount?: number
+  warnings: RawIngestWarning[]
+  sourceUrl?: string
+  sourceFilePath?: string
+  sourceFileName?: string
+  usedBrowserFallback?: boolean
+}
+
+export interface RawIngestCommitInput {
+  targetDirRel: string
+  fileName: string
+  markdown: string
+  sourceFilePath?: string
+}
+
+export interface RawBatchImportItemResult {
+  sourcePath: string
+  sourceName: string
+  status: 'ok' | 'warning' | 'error'
+  relPath?: string
+  attachmentRelPath?: string
+  warnings?: RawIngestWarning[]
+  error?: string
+}
+
+export interface RawBatchImportResult {
+  items: RawBatchImportItemResult[]
+  successCount: number
+  warningCount: number
+  errorCount: number
+}
+
 export interface DeleteImpactPreview {
   rawRelPath: string
   sourcePagesToDelete: { name: string; relPath: string }[]
   downstreamAnchorPages: { name: string; relPath: string }[]
   legacyNoAnchorPages: { name: string; relPath: string }[]
+  attachmentToDelete?: {
+    relPath: string
+    exists: boolean
+    sharedByOthers: boolean
+    sharedBy?: string[]
+  }
 }
 
 export interface SyncQueueItem {
@@ -265,6 +324,8 @@ export interface TrashItem {
   deletedAt: string
   originalRelPath: string
   size: number
+  attachmentRelPath?: string
+  attachmentSize?: number
 }
 
 export interface OpenCodeStatus {
@@ -496,8 +557,15 @@ export interface ElectronAPI {
     opts?: { fromCrepe?: boolean; frontmatter?: Record<string, unknown>; createOnly?: boolean }
   ) => Promise<RawFileDetail>
   uploadRawFiles: (targetDirRel: string, sourcePaths: string[]) => Promise<string[]>
+  previewRawUrlIngest: (url: string) => Promise<RawIngestPreviewResult>
+  previewRawFileIngest: (sourcePath: string) => Promise<RawIngestPreviewResult>
+  commitRawIngest: (
+    input: RawIngestCommitInput
+  ) => Promise<{ detail: RawFileDetail; attachmentRelPath?: string }>
+  importRawFilesBatch: (targetDirRel: string, sourcePaths: string[]) => Promise<RawBatchImportResult>
+  openRawAttachment: (relPath: string) => Promise<void>
   previewRawDelete: (relPath: string) => Promise<DeleteImpactPreview>
-  deleteRawFile: (relPath: string) => Promise<TrashItem>
+  deleteRawFile: (relPath: string, opts?: { deleteAttachment?: boolean }) => Promise<TrashItem>
   scanExternalRaw: () => Promise<{ added: string[]; modified: string[]; deleted: string[] }>
   getSyncQueue: () => Promise<SyncQueueItem[]>
   flushSyncQueue: () => Promise<SyncResult | null>

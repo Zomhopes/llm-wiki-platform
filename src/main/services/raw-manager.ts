@@ -4,12 +4,14 @@ import crypto from 'node:crypto'
 import type { DeleteImpactPreview, RawFileDetail, RawTreeNode, TrashItem } from '@shared/types'
 import { extractWikiLinks, parseMarkdownDoc } from './markdown-codec'
 import {
+  assertRawAttachmentPath,
   assertRawMarkdownPath,
   listTrash,
   normalizeRelPath,
   resolveRealOrLexical,
   restoreTrashItem,
   softDeleteRawFile,
+  SYSTEM_IGNORED_RAW_DIRS,
   writeFileAtomic
 } from './safety'
 
@@ -29,7 +31,8 @@ const DEFAULT_IGNORED = ['c/linux', 'c/xv6-riscv', '.git', 'node_modules']
 export function isIgnoredRawRel(subRel: string, ignoredDirs: string[] = DEFAULT_IGNORED): boolean {
   const norm = normalizeRelPath(subRel).replace(/^raw\//i, '').toLowerCase()
   const segments = norm.split('/')
-  for (const ig of ignoredDirs) {
+  const effective = [...SYSTEM_IGNORED_RAW_DIRS, ...ignoredDirs]
+  for (const ig of effective) {
     const clean = normalizeRelPath(ig).replace(/^raw\//i, '').replace(/\/+$/, '').toLowerCase()
     if (!clean) continue
     if (norm === clean || norm.startsWith(clean + '/')) return true
@@ -299,6 +302,45 @@ export function writeRawMarkdownFile(
   return normalizeRelPath(path.relative(realRoot, abs))
 }
 
+function extractAttachmentRelFromRawFile(vaultRoot: string, rawRelPath: string, ignoredDirs?: string[]): string | null {
+  try {
+    const realRoot = resolveRealOrLexical(vaultRoot)
+    const abs = assertRawMarkdownPath(realRoot, rawRelPath, ignoredDirs)
+    if (!fs.existsSync(abs)) return null
+    const { frontmatter } = parseMarkdownDoc(fs.readFileSync(abs, 'utf-8'))
+    const rawAttach = typeof frontmatter.attachment === 'string' ? frontmatter.attachment.trim() : ''
+    if (!rawAttach) return null
+    const attachAbs = assertRawAttachmentPath(realRoot, rawAttach)
+    return normalizeRelPath(path.relative(realRoot, attachAbs))
+  } catch {
+    return null
+  }
+}
+
+export function findAttachmentReferences(
+  vaultRoot: string,
+  attachmentRelPath: string,
+  excludeRawRelPath?: string,
+  ignoredDirs?: string[]
+): string[] {
+  const targetLower = normalizeRelPath(attachmentRelPath).toLowerCase()
+  const excludeLower = excludeRawRelPath ? normalizeRelPath(excludeRawRelPath).toLowerCase() : null
+  const refs: string[] = []
+  for (const f of scanRawMarkdownFiles(vaultRoot, ignoredDirs)) {
+    if (excludeLower && f.relPath.toLowerCase() === excludeLower) continue
+    try {
+      const { frontmatter } = parseMarkdownDoc(fs.readFileSync(f.absPath, 'utf-8'))
+      const rawAttach = typeof frontmatter.attachment === 'string' ? frontmatter.attachment.trim() : ''
+      if (rawAttach && normalizeRelPath(rawAttach).toLowerCase() === targetLower) {
+        refs.push(f.relPath)
+      }
+    } catch {
+      // ignore unreadable file
+    }
+  }
+  return refs
+}
+
 export function previewRawDeleteImpact(
   vaultRoot: string,
   rawRelPath: string,
@@ -362,11 +404,27 @@ export function previewRawDeleteImpact(
     }
   }
 
+  let attachmentToDelete: DeleteImpactPreview['attachmentToDelete']
+  const attachRel = extractAttachmentRelFromRawFile(vaultRoot, cleanRel, ignoredDirs)
+  if (attachRel) {
+    const realRoot = resolveRealOrLexical(vaultRoot)
+    const attachAbs = path.join(realRoot, attachRel)
+    const exists = fs.existsSync(attachAbs) && fs.statSync(attachAbs).isFile()
+    const sharedBy = findAttachmentReferences(vaultRoot, attachRel, cleanRel, ignoredDirs)
+    attachmentToDelete = {
+      relPath: attachRel,
+      exists,
+      sharedByOthers: sharedBy.length > 0,
+      ...(sharedBy.length > 0 ? { sharedBy } : {})
+    }
+  }
+
   return {
     rawRelPath: cleanRel,
     sourcePagesToDelete,
     downstreamAnchorPages,
-    legacyNoAnchorPages
+    legacyNoAnchorPages,
+    ...(attachmentToDelete ? { attachmentToDelete } : {})
   }
 }
 
@@ -375,9 +433,27 @@ export function deleteRawFileToTrash(
   vaultId: string,
   vaultRoot: string,
   rawRelPath: string,
-  ignoredDirs?: string[]
+  ignoredDirs?: string[],
+  opts?: { deleteAttachment?: boolean }
 ): TrashItem {
-  return softDeleteRawFile(stateDir, vaultId, vaultRoot, rawRelPath, ignoredDirs)
+  let attachmentRelPath: string | undefined
+  if (opts?.deleteAttachment) {
+    const candidate = extractAttachmentRelFromRawFile(vaultRoot, rawRelPath, ignoredDirs)
+    if (candidate) {
+      const sharedBy = findAttachmentReferences(vaultRoot, candidate, rawRelPath, ignoredDirs)
+      if (sharedBy.length === 0) {
+        attachmentRelPath = candidate
+      }
+    }
+  }
+  return softDeleteRawFile(
+    stateDir,
+    vaultId,
+    vaultRoot,
+    rawRelPath,
+    ignoredDirs,
+    attachmentRelPath ? { attachmentRelPath } : undefined
+  )
 }
 
 export function restoreDeletedRawFile(

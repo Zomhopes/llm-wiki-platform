@@ -2,6 +2,20 @@
 
 > 英文版见 [CHANGELOG.md](./CHANGELOG.md)。
 
+## [1.0.13] - 2026-12-05
+
+### 新特性
+- **多源资料摄取（网页 URL + PDF / DOCX / PPTX / XLSX / HTML / TXT 一键转存至 `raw/*.md`）**：
+  - 新增纯 JS/TS 本地转换引擎（`src/main/services/raw-ingest.ts`），集成 `defuddle` + `linkedom`（网页/HTML 正文提取）、`mammoth` + `turndown` + GFM（DOCX 转 Markdown）、`unpdf`（PDF 文本提取与疑似纯图扫描件告警）及 `jszip`（PPTX 幻灯片与 XLSX Markdown 表格提取），零原生编译、零后台 Token 消耗。
+  - 新增「抓取网页」两级抓取能力：优先轻量 HTTP `fetch`（严格校验 `http/https` 与 DNS 级内网 SSRF 拦截），遇到 JS 动态渲染 SPA 空壳时自动降级至独立内存分区的沙箱隐藏窗口渲染提取。
+  - `RawManagerPage` 升级为智能双通道导入：URL 与单个非 `.md` 文档弹出 `RawIngestModal` 预览微调目标子目录、文件名与正文后入库；多文件批量拖入/选择则直接批量转换并弹出结果汇总弹窗，重名自动追加 `-2` 序号绝不静默覆盖。
+- **原件归档（`raw/_attachments/`）与方案 A 删除/回收站联动**：
+  - 本地文档转换入库时自动将原件归档至 `raw/_attachments/`（系统级固定忽略监听与扫描），并在生成的 `.md` Frontmatter 中写入 `attachment`；`RawManagerPage` 详情栏提供一键「打开原件」与「在文件夹中定位原件」。
+  - 扩展 `previewRawDeleteImpact`、`softDeleteRawFile` 与 `restoreTrashItem`：删除影响预览自动检测该原件是否被其他 `raw/*.md` 共享引用，提供可勾选开关（无共享时默认勾选同步软删原件至回收站），在回收站抽屉恢复时亦同步还原原件。
+- **Windows（`x64`）正式支持与双平台同步发行**：
+  - 将 `feat/windows-x64` 全自包含 Windows 运行时支持（内置 `opencode.exe`、`ripgrep`、`MinGit`、NSIS 安装包与多尺寸 `build/icon.ico`）合入 `main`。
+  - 升级 `.github/workflows/release.yml` 为 `macos-latest` + `windows-latest` 并行构建，打版本 tag 后自动同步发布 **macOS Apple Silicon (`.dmg`)** 与 **Windows `x64` (`Setup.exe`)** 双平台安装包、SHA-256 校验与双语说明。
+
 ## [1.0.12] - 2026-12-03
 
 ### 新特性

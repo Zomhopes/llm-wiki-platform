@@ -1,6 +1,6 @@
 {
   "name": "llm-wiki-platform",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "Local-first cross-platform desktop workbench for maintaining and orchestrating LLM Wikis & Obsidian Vaults",
   "author": "Zomhopes",
   "license": "MIT",
@@ -37,10 +37,17 @@
     "@codemirror/view": "^6.36.5",
     "@milkdown/crepe": "^7.23.1",
     "codemirror": "^6.0.1",
+    "defuddle": "^0.19.13",
     "diff": "^8.0.2",
     "js-yaml": "^4.1.0",
+    "jszip": "^3.10.2",
+    "linkedom": "^0.18.15",
     "lucide-react": "^0.511.0",
-    "marked": "^15.0.12"
+    "mammoth": "^1.13.0",
+    "marked": "^15.0.12",
+    "turndown": "^7.2.5",
+    "turndown-plugin-gfm": "^1.0.2",
+    "unpdf": "^2.2.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.11",
@@ -49,6 +56,7 @@
     "@types/node": "^22.15.29",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
+    "@types/turndown": "^5.0.6",
     "@vitejs/plugin-react": "^4.5.2",
     "electron": "^36.3.2",
     "electron-builder": "^26.0.12",

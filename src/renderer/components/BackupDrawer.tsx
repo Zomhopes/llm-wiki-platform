@@ -162,6 +162,11 @@ export const BackupDrawer: React.FC<BackupDrawerProps> = ({ open, onClose, onRes
                       kb: (item.size / 1024).toFixed(1)
                     })}
                   </div>
+                  {item.attachmentRelPath && (
+                    <div className="mono text-[11px] mt-0.5 truncate" style={{ color: 'var(--accent-blue)' }}>
+                      + {item.attachmentRelPath}
+                    </div>
+                  )}
                 </div>
                 <button
                   disabled={busyId === item.id}
