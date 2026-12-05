@@ -284,6 +284,11 @@ describe('wiki-engine', () => {
       'utf-8'
     )
     fs.writeFileSync(
+      path.join(workspace.path, 'wiki/synthesis/Agent.md'),
+      '---\ntitle: Agent\ntype: synthesis\ntags: [wiki/synthesis]\ncreated: 2026-12-01\nupdated: 2026-12-01\n---\n# Agent 综述\n\n参考 [[RAG]]。\n',
+      'utf-8'
+    )
+    fs.writeFileSync(
       path.join(workspace.path, 'wiki/concepts/RAG.md'),
       '---\ntitle: RAG\ntype: concept\ntags: [wiki/concept]\ncreated: 2026-12-01\nupdated: 2026-12-01\n---\n# RAG\n\n这里零散出现数和据以及结和构四个单字，但并不讲那个词组。引用 [[Agent]]。\n',
       'utf-8'
@@ -307,7 +312,8 @@ describe('wiki-engine', () => {
     expect(brokenTargets).not.toContain('wiki/concepts/arch.svg')
     expect(brokenTargets).toContain('wiki/entities/Agent')
 
-    // Duplicate-name sources/Agent.md should receive inbound link from [[Agent]] and not be falsely orphaned
+    // Duplicate-name synthesis/Agent.md should receive inbound link from [[Agent]] and not be falsely orphaned
+    expect(health.orphans.some((o) => o.relPath === 'wiki/synthesis/Agent.md')).toBe(false)
     expect(health.orphans.some((o) => o.relPath === 'wiki/sources/Agent.md')).toBe(false)
 
     // Synonym check: HTTP vs HTTP2 filtered out, while 大语言模型 vs LLM recalled via link overlap
@@ -349,5 +355,44 @@ describe('wiki-engine', () => {
     const prev2 = previewIndexSync(workspace.path)
     expect(prev2.proposedContent).toContain('自定义概念简介')
     expect(prev2.proposedContent).toContain('自定义来源简介')
+  })
+
+  it('exempts wiki/sources/ and wiki/maps/ from orphan checks while still flagging isolated knowledge pages', async () => {
+    const stateDir = makeTempVault()
+    const parentDir = makeTempVault()
+    const settings = loadSettings(stateDir, '')
+    const { workspace } = await createWorkspaceScaffold(stateDir, settings, {
+      parentDir,
+      name: 'OrphanExemptionWiki',
+      initGit: false
+    })
+
+    fs.writeFileSync(
+      path.join(workspace.path, 'wiki/sources/新入库资料.md'),
+      '---\ntitle: 新入库资料\ntype: source\ntags: [wiki/source]\ncreated: 2026-12-05\nupdated: 2026-12-05\n---\n# 新入库资料\n\n刚从 raw 同步生成的来源摘要，暂无其他页面引用。\n',
+      'utf-8'
+    )
+    fs.writeFileSync(
+      path.join(workspace.path, 'wiki/maps/总览图.md'),
+      '---\ntitle: 总览图\ntype: map\ntags: [wiki/map]\ncreated: 2026-12-05\nupdated: 2026-12-05\n---\n# 总览图\n\n顶层导航入口。\n',
+      'utf-8'
+    )
+    fs.writeFileSync(
+      path.join(workspace.path, 'wiki/concepts/孤立概念.md'),
+      '---\ntitle: 孤立概念\ntype: concept\ntags: [wiki/concept]\ncreated: 2026-12-05\nupdated: 2026-12-05\n---\n# 孤立概念\n\n没有任何页面引用。\n',
+      'utf-8'
+    )
+    fs.writeFileSync(
+      path.join(workspace.path, 'wiki/entities/孤立实体.md'),
+      '---\ntitle: 孤立实体\ntype: entity\ntags: [wiki/entity]\ncreated: 2026-12-05\nupdated: 2026-12-05\n---\n# 孤立实体\n\n没有任何页面引用。\n',
+      'utf-8'
+    )
+
+    const health = runWikiHealthCheck(workspace.path)
+    const orphanPaths = health.orphans.map((o) => o.relPath)
+    expect(orphanPaths).not.toContain('wiki/sources/新入库资料.md')
+    expect(orphanPaths).not.toContain('wiki/maps/总览图.md')
+    expect(orphanPaths).toContain('wiki/concepts/孤立概念.md')
+    expect(orphanPaths).toContain('wiki/entities/孤立实体.md')
   })
 })

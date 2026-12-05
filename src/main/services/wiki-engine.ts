@@ -587,7 +587,8 @@ export function runWikiHealthCheck(
   const orphans: { name: string; relPath: string }[] = []
   for (const p of pages) {
     if (p.archived || p.type === 'internal') continue
-    if (p.category === 'sources' && p.subdir === 'wechat') continue
+    if (p.category === 'sources' || p.type === 'source') continue
+    if (p.category === 'maps' || p.type === 'map') continue
     const hits = (inboundCount.get(p.relPath) ?? 0) + (inboundCount.get(normKey(p.name)) ?? 0)
     if (hits === 0) {
       orphans.push({ name: p.name, relPath: p.relPath })

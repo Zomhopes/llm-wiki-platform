@@ -17,7 +17,7 @@ import {
 } from '../src/main/services/raw-manager'
 import type { SyncQueueItem } from '../src/shared/types'
 import { executeL1SyncBatch, RawWatcherManager } from '../src/main/services/raw-sync'
-import { getOverviewStats, listWikiPages, runBrokenLinkDetector } from '../src/main/services/wiki-engine'
+import { getOverviewStats, listWikiPages, runBrokenLinkDetector, runWikiHealthCheck } from '../src/main/services/wiki-engine'
 import { createWorkspaceScaffold, loadSettings } from '../src/main/services/workspace'
 
 const tempDirs: string[] = []
@@ -390,5 +390,18 @@ describe('safety & L1 raw sync', () => {
     const catSum = overview.categories.reduce((acc, c) => acc + c.count, 0)
     expect(catSum).toBe(overview.totalPages)
     expect(overview.categories.some((c) => c.key === 'other' && c.count === 1)).toBe(true)
+
+    // Newly synced raw note on an unseen topic should not be reported as an orphan page
+    const brandNewRaw = writeRawMarkdownFile(
+      workspace.path,
+      'raw/全新主题笔记.md',
+      '---\ntitle: 全新主题笔记\n---\n# 全新主题\n\n这段内容不命中任何已有概念或实体页面。\n'
+    )
+    const brandNewRes = await executeL1SyncBatch(stateDir, workspace.id, workspace.path, [
+      { rawRelPath: brandNewRaw, kind: 'added', detectedAt: new Date().toISOString() }
+    ])
+    expect(brandNewRes.createdSources).toEqual(['wiki/sources/全新主题笔记.md'])
+    const healthAfterBrandNew = runWikiHealthCheck(workspace.path)
+    expect(healthAfterBrandNew.orphans.some((o) => o.relPath === 'wiki/sources/全新主题笔记.md')).toBe(false)
   })
 })
