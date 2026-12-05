@@ -2,6 +2,17 @@
 
 > For detailed Chinese release notes, see [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md).
 
+## [1.0.14] - 2026-12-05
+
+### Fixed & Hardened
+- **Fixed Packaged App Startup Crash (`ERR_PACKAGE_PATH_NOT_EXPORTED`)**:
+  - Switched `src/main/services/raw-ingest.ts` from `defuddle/node` (whose `exports["./node"]` lacks a CommonJS `"require"` condition) to the dual-mode `defuddle` main entry paired with `turndown` + `turndown-plugin-gfm`, resolving the immediate startup crash in packaged macOS `.dmg` and Windows `Setup.exe` builds.
+  - Added `tests/bundle-cjs-smoke.test.ts` to scan compiled `out/main/index.js` and `out/preload/index.js` and verify every external CommonJS `require()` resolves cleanly before release.
+- **Hardened Multi-Source Ingestion & SPA Web Clipping**:
+  - Fixed XLSX cell regex in `raw-ingest.ts` so self-closing empty styled cells (`<c r="B2" s="2"/>`) no longer swallow subsequent columns, and added row/column caps (`2000` rows × `200` cols) to guard against sparse sheet bloat.
+  - Guarded `decodeXmlEntities()` against out-of-range Unicode code points and passed isolated `Uint8Array` buffers to `unpdf`'s `getMeta` and `extractText`.
+  - Updated hidden SPA rendering window (`renderWebPageInHiddenWindow`) to ignore non-main-frame (`iframe`) and `ERR_ABORTED (-3)` load failures, clean up both load/render timers deterministically, and clean up archived attachments if writing the `.md` fails in `raw:commitIngest`.
+
 ## [1.0.13] - 2026-12-05
 
 ### Added

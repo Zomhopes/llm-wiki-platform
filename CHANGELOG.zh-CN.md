@@ -2,6 +2,17 @@
 
 > 英文版见 [CHANGELOG.md](./CHANGELOG.md)。
 
+## [1.0.14] - 2026-12-05
+
+### 修复与加固
+- **修复 `v1.0.13` 打包产物启动即崩溃（`ERR_PACKAGE_PATH_NOT_EXPORTED`）**：
+  - 将 `src/main/services/raw-ingest.ts` 的 `defuddle/node` 导入（该子路径未导出 CommonJS `require` 条件）切换为同时支持 `import` / `require` 的 `defuddle` 主入口并统一经 `turndown` + `turndown-plugin-gfm` 输出 Markdown，彻底修复 macOS `.dmg` 与 Windows `Setup.exe` 启动即崩溃问题。
+  - 新增 `tests/bundle-cjs-smoke.test.ts` 防回归测试，自动扫描构建产物 `out/main/index.js` 与 `out/preload/index.js` 中的所有外部 CommonJS `require()` 并校验可正常加载。
+- **加固多源摄取与 SPA 网页抓取边界**：
+  - 修复 XLSX 解析正则遇到 Excel 自闭合空样式单元格（`<c r="B2" s="2"/>`）时跨列吞并错位的问题，并增加单表最大行列上限（`2000` 行 × `200` 列）防止空白格式列膨胀。
+  - 为 `decodeXmlEntities()` 增加 Unicode 码点范围校验（防 `RangeError`），并为 `unpdf` 的 `getMeta` / `extractText` 分别传入独立 `Uint8Array`。
+  - 修复 SPA 隐藏窗口 `did-fail-load` 未过滤子 `iframe` 及 `ERR_ABORTED (-3)` 导致误中断网页抓取的问题，统一清理超时与渲染稳定定时器，并在 `raw:commitIngest` 写 `.md` 失败时清理本次归档的孤儿附件。
+
 ## [1.0.13] - 2026-12-05
 
 ### 新特性

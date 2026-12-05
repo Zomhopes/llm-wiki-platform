@@ -317,4 +317,39 @@ describe('raw/_attachments system ignore, unique naming, and Option A delete/res
     const freed = emptyTrash(stateDir, vaultId)
     expect(freed.removedCount).toBe(1)
   })
+
+  it('handles self-closing empty XLSX cells and out-of-range XML entities safely', async () => {
+    const dir = makeTmpDir()
+    const xlsxPath = path.join(dir, 'sparse.xlsx')
+    const zip = new JSZip()
+    zip.file(
+      'xl/workbook.xml',
+      '<workbook><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    zip.file(
+      'xl/sharedStrings.xml',
+      '<sst><si><t>ColA</t></si><si><t>ColC &#99999999;</t></si></sst>'
+    )
+    zip.file(
+      'xl/worksheets/sheet1.xml',
+      `<worksheet><sheetData>
+        <row r="1">
+          <c r="A1" t="s"><v>0</v></c>
+          <c r="B1" s="2"/>
+          <c r="C1" t="s"><v>1</v></c>
+        </row>
+        <row r="2">
+          <c r="A2"><v>10</v></c>
+          <c r="B2" s="2"/>
+          <c r="C2"><v>30</v></c>
+        </row>
+      </sheetData></worksheet>`
+    )
+    const buf = await zip.generateAsync({ type: 'nodebuffer' })
+    fs.writeFileSync(xlsxPath, buf)
+
+    const preview = await convertLocalFileToMarkdown(xlsxPath, 'en')
+    expect(preview.body).toContain('| ColA |  | ColC &#99999999; |')
+    expect(preview.body).toContain('| 10 |  | 30 |')
+  })
 })

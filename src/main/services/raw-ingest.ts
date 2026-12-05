@@ -3,7 +3,7 @@ import path from 'node:path'
 import net from 'node:net'
 import dns from 'node:dns/promises'
 import { parseHTML } from 'linkedom'
-import { Defuddle } from 'defuddle/node'
+import Defuddle from 'defuddle'
 import mammoth from 'mammoth'
 import TurndownService from 'turndown'
 import { gfm } from 'turndown-plugin-gfm'
@@ -298,15 +298,16 @@ async function extractHtmlWithDefuddle(
   url: string
 ): Promise<{ title: string; author?: string; published?: string; markdown: string }> {
   const { document } = parseHTML(html)
-  const result = await Defuddle(document as unknown as Document, url, { markdown: true })
+  const DefuddleCtor =
+    (Defuddle as unknown as { default?: typeof Defuddle }).default ?? Defuddle
+  const result = new DefuddleCtor(document as unknown as Document, { url }).parse()
   const title =
     (result.title || '').trim() ||
     (document.querySelector('title')?.textContent || '').trim() ||
     (document.querySelector('h1')?.textContent || '').trim() ||
     ''
   let content = (result.content || '').trim()
-  // If Defuddle returned HTML instead of markdown for any edge case, convert with turndown
-  if (content && /<(p|div|article|h[1-6]|ul|ol|table|pre)\b/i.test(content) && !content.includes('\n## ')) {
+  if (content) {
     const td = createTurndown()
     content = td.turndown(content).trim()
   }
@@ -475,8 +476,14 @@ function decodeXmlEntities(str: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(Number(dec)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (m, dec) => {
+      const cp = Number(dec)
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => {
+      const cp = parseInt(hex, 16)
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m
+    })
 }
 
 async function convertPptxBufferToMarkdown(buf: Buffer): Promise<string> {
@@ -560,6 +567,8 @@ async function convertXlsxBufferToMarkdown(buf: Buffer): Promise<string> {
       return na - nb
     })
 
+  const MAX_XLSX_COLS = 200
+  const MAX_XLSX_ROWS = 2000
   const blocks: string[] = []
   for (let i = 0; i < sheetFiles.length; i++) {
     const xml = await zip.files[sheetFiles[i]].async('string')
@@ -567,15 +576,18 @@ async function convertXlsxBufferToMarkdown(buf: Buffer): Promise<string> {
     const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g
     let rm: RegExpExecArray | null
     while ((rm = rowRe.exec(xml)) !== null) {
+      if (rows.length >= MAX_XLSX_ROWS) break
       const rowCells: string[] = []
-      const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/g
+      const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g
       let cm: RegExpExecArray | null
       while ((cm = cellRe.exec(rm[1])) !== null) {
+        if (cm[2] === undefined) continue
         const attrs = cm[1]
         const inner = cm[2]
         const refMatch = attrs.match(/\br="([A-Z]+\d+)"/i)
         const typeMatch = attrs.match(/\bt="([^"]+)"/)
         const colIdx = refMatch ? colRefToIndex(refMatch[1]) : rowCells.length
+        if (colIdx >= MAX_XLSX_COLS) continue
         let val = ''
         if (typeMatch?.[1] === 'inlineStr') {
           const tParts: string[] = []
@@ -665,15 +677,14 @@ export async function convertLocalFileToMarkdown(
     body = td.turndown(htmlRes.value || '')
   } else if (sourceType === 'pdf') {
     const buf = fs.readFileSync(sourceFilePath)
-    const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
     try {
-      const meta = await getMeta(bytes)
+      const meta = await getMeta(new Uint8Array(buf))
       const metaTitle = typeof meta?.info?.Title === 'string' ? meta.info.Title.trim() : ''
       if (metaTitle && metaTitle.length <= 120) title = metaTitle
     } catch {
       // ignore metadata extraction errors
     }
-    const pdfRes = await extractText(bytes, { mergePages: false })
+    const pdfRes = await extractText(new Uint8Array(buf), { mergePages: false })
     pageCount = pdfRes.totalPages
     const pageTexts = (Array.isArray(pdfRes.text) ? pdfRes.text : [String(pdfRes.text ?? '')]).map((p) =>
       p.replace(/\r\n/g, '\n').trim()

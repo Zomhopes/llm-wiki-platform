@@ -24,7 +24,7 @@ Built on a dual-engine architecture: a **deterministic zero-token local engine**
   - Uses macOS native recursive `fs.watch(..., { recursive: true, persistent: false })` on `raw/` and `wiki/` (only 2 file handles across thousands of files, avoiding `Cmd + Q` shutdown hangs).
   - Supports **Auto-Debounce Sync** and **Manual Staged Queue** modes, self-edit loop suppression, configurable debounce intervals (`2s / 5s / 10s / 30s`), and bulk-change overflow protection.
   - Automatically generates `wiki/sources/` summaries for new or updated `raw/*.md` files (preserving hand-written source pages), injects `<!-- src:... -->` provenance anchors using word-boundary matching, and cleans up stale anchors when raw files change.
-- **Multi-Source Raw Ingestion & Original Archiving (`v1.0.13`)**:
+- **Multi-Source Raw Ingestion & Original Archiving (`v1.0.13+`)**:
   - Clip public web URLs (lightweight HTTP `fetch` with SSRF protection + automatic sandboxed hidden-browser fallback for JS-rendered SPA pages) and import local **PDF / DOCX / PPTX / XLSX / HTML / TXT** documents directly into clean `raw/*.md` with standardized YAML Frontmatter.
   - Original local documents are archived to `raw/_attachments/` (system-ignored from `raw/` watching), accessible in one click from the Raw Manager, and integrated into Option A delete previews & Trash restore with shared-reference protection.
 - **Safe Cascading Deletion**: Protects against silent overwrites when creating `raw/*.md`; deleting raw files soft-deletes them into the platform trash, safely removes single-source `wiki/sources/` pages and `<!-- src:... -->` blocks, and flags unanchored legacy sentences for manual/AI review instead of blind deletion.
@@ -117,9 +117,9 @@ llm-wiki-platform/
 │   ├── build-opencode.sh     # Optional: build OpenCode from a local opencode-dev checkout
 │   └── generate-opencode-providers.mjs
 ├── tests/                    # Isolated Vitest suites (run inside os.tmpdir())
-├── .github/workflows/        # CI checks & automated macOS DMG release workflow
-├── electron-builder.yml      # macOS arm64 DMG packaging config
-├── CHANGELOG.md              # Release notes (English) | CHANGELOG.zh-CN.md (中文)
+├── .github/workflows/        # CI checks & automated macOS DMG + Windows NSIS release workflow
+├── electron-builder.yml      # macOS arm64 DMG & Windows x64 NSIS packaging config
+├── CHANGELOG.md              # Release notes (English, current: v1.0.14) | CHANGELOG.zh-CN.md (中文)
 └── AGENTS.md                 # Architecture invariants & developer guidelines
 ```
 
@@ -127,7 +127,7 @@ llm-wiki-platform/
 
 ## Tech Stack
 
-- **Desktop**: Electron 36 + electron-vite 3 + electron-builder 26 (`macOS arm64`)
+- **Desktop**: Electron 36 + electron-vite 3 + electron-builder 26 (`macOS arm64` & `Windows x64`)
 - **Frontend**: React 19 + TypeScript 5.8 + Tailwind CSS 4 + Lucide Icons
 - **Editors**: `@milkdown/crepe` 7.23 + CodeMirror 6 + `js-yaml` + `diff`
 - **Testing**: Vitest 3.2

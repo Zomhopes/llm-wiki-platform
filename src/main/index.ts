@@ -842,22 +842,39 @@ function registerIpcHandlers(): void {
     })
     try {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          reject(new Error(translate(settings.language, 'main.err.ingestFetchTimeout')))
+        let settled = false
+        let renderWaitTimer: ReturnType<typeof setTimeout> | null = null
+        const cleanupTimers = () => {
+          clearTimeout(loadTimer)
+          if (renderWaitTimer) {
+            clearTimeout(renderWaitTimer)
+            renderWaitTimer = null
+          }
+        }
+        const finishResolve = () => {
+          if (settled) return
+          settled = true
+          cleanupTimers()
+          resolve()
+        }
+        const finishReject = (err: Error) => {
+          if (settled) return
+          settled = true
+          cleanupTimers()
+          reject(err)
+        }
+        const loadTimer = setTimeout(() => {
+          finishReject(new Error(translate(settings.language, 'main.err.ingestFetchTimeout')))
         }, 15_000)
         win.webContents.once('did-finish-load', () => {
-          setTimeout(() => {
-            clearTimeout(timer)
-            resolve()
-          }, 1200)
+          renderWaitTimer = setTimeout(finishResolve, 1200)
         })
-        win.webContents.once('did-fail-load', (_ev, _code, desc) => {
-          clearTimeout(timer)
-          reject(new Error(desc || 'Load failed'))
+        win.webContents.on('did-fail-load', (_ev, errorCode, desc, _validatedUrl, isMainFrame) => {
+          if (!isMainFrame || errorCode === -3) return
+          finishReject(new Error(desc || 'Load failed'))
         })
         void win.loadURL(safeUrl.toString()).catch((err) => {
-          clearTimeout(timer)
-          reject(err)
+          finishReject(err instanceof Error ? err : new Error(String(err)))
         })
       })
       const html = await win.webContents.executeJavaScript('document.documentElement.outerHTML', true)
@@ -901,7 +918,20 @@ function registerIpcHandlers(): void {
         finalMarkdown = serializeMarkdownDoc(nextFm, parsed.body)
       }
       rawWatcher.suppressPath(targetRel)
-      const writtenRel = writeRawMarkdownFile(ws.path, targetRel, finalMarkdown, settings.ignoredRawDirs)
+      let writtenRel: string
+      try {
+        writtenRel = writeRawMarkdownFile(ws.path, targetRel, finalMarkdown, settings.ignoredRawDirs)
+      } catch (err) {
+        if (attachmentRelPath) {
+          try {
+            const attachAbs = assertRawAttachmentPath(ws.path, attachmentRelPath)
+            if (fs.existsSync(attachAbs)) fs.unlinkSync(attachAbs)
+          } catch {
+            // best-effort cleanup
+          }
+        }
+        throw err
+      }
       rawWatcher.ensureRawWatcher()
       rawWatcher.enqueue(writtenRel, 'added')
       const detail = readRawFileDetail(stateDir, ws.id, ws.path, writtenRel, settings.ignoredRawDirs)
