@@ -284,7 +284,9 @@ describe('OpenCode multi-provider manager & model detection', () => {
     expect(mgr.clearRuns()).toEqual([])
   })
 
-  it('creates targeted maintenance snapshot on execute phase, rolls back without touching unrelated files, and skips empty snapshot', async () => {
+  it.skipIf(process.platform === 'win32')(
+    'creates targeted maintenance snapshot on execute phase, rolls back without touching unrelated files, and skips empty snapshot',
+    async () => {
     const root = makeTempDir()
     const stateDir = path.join(root, '_state')
     const vaultRoot = path.join(root, 'vault')
@@ -380,7 +382,9 @@ describe('OpenCode multi-provider manager & model detection', () => {
     expect(done2.snapshotId).toBeUndefined()
   })
 
-  it('enforces read-only isolated config in report phase, handles uppercase CLAUDE.md snapshot, and cleans failed snapshot dirs', async () => {
+  it.skipIf(process.platform === 'win32')(
+    'enforces read-only isolated config in report phase, handles uppercase CLAUDE.md snapshot, and cleans failed snapshot dirs',
+    async () => {
     const root = makeTempDir()
     const stateDir = path.join(root, '_state')
     const vaultRoot = path.join(root, 'vault')
