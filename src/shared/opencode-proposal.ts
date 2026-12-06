@@ -115,12 +115,15 @@ export function wrapReportPrompt(
     const language = opts.language
     const create = translate(language, opts.allowCreatePages ? 'prompts.canCreate' : 'prompts.existingOnly')
     const advisory = translate(language, opts.hasAdvisories ? 'prompts.advisoriesOnly' : 'prompts.advisoriesOptional')
+    const sampleJson = language === 'zh-CN'
+      ? '<!-- opencode-proposal: {"summary":"一句话总览（如：发现 3 处冲突，涉及 4 个页面）","items":[{"id":"1","title":"简短标题","pages":["wiki/...md"],"reason":"1句话原因","action":"1句话拟改法"}],"advisories":[{"title":"只读参考标题","detail":"1句话建议"}]} -->'
+      : '<!-- opencode-proposal: {"summary":"Brief overview","items":[{"id":"1","title":"Title","pages":["wiki/...md"],"reason":"Reason","action":"Change"}],"advisories":[{"title":"Title","detail":"Advice"}]} -->'
     return [
       translate(language, 'prompts.reportIntro'),
       translate(language, 'prompts.reportGoal', { goal: cleanGoal }),
       translate(language, 'prompts.reportStyle', { rule: create }),
       translate(language, 'prompts.reportJsonLead'),
-      '<!-- opencode-proposal: {"summary":"Brief overview","items":[{"id":"1","title":"Title","pages":["wiki/...md"],"reason":"Reason","action":"Change"}],"advisories":[{"title":"Title","detail":"Advice"}]} -->',
+      sampleJson,
       translate(language, 'prompts.reportEmpty', { rule: advisory })
     ].join('\n')
   }

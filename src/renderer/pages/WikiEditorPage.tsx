@@ -62,11 +62,15 @@ export const WikiEditorPage: React.FC<WikiEditorPageProps> = ({
     }
   }
 
+  const prevSelectedRef = useRef<string | null>(selectedRelPath)
+
   useEffect(() => {
+    const selectedChanged = prevSelectedRef.current !== selectedRelPath
+    prevSelectedRef.current = selectedRelPath
     const target = selectedRelPath ?? (detail ? null : pages[0]?.relPath)
     if (target && target !== activeRelRef.current) {
       void loadPage(target)
-    } else if (target) {
+    } else if (selectedChanged && target) {
       ++loadSeqRef.current
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

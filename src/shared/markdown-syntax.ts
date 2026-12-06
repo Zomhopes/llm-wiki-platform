@@ -39,10 +39,21 @@ function splitInlineCodeSegments(text: string): { text: string; isCode: boolean 
   return segments
 }
 
+function countLeadingColumns(line: string): number {
+  let cols = 0
+  for (const ch of line) {
+    if (ch === ' ') cols += 1
+    else if (ch === '\t') cols += 4 - (cols % 4)
+    else break
+  }
+  return cols
+}
+
 function transformCodeBlocks(
   input: string,
   transformText: (text: string) => string,
-  transformBlock: (text: string) => string
+  transformBlock: (text: string) => string,
+  includeIndented = true
 ): string {
   const lines = input.match(/[^\n]*\n|[^\n]+$/g) ?? []
   const output: string[] = []
@@ -50,6 +61,7 @@ function transformCodeBlocks(
   let fence: string | undefined
   let indented = false
   let previousBlank = true
+  let listContentIndent: number | null = null
   const flushPlain = () => {
     if (plain.length > 0) output.push(transformText(plain.join('')))
     plain = []
@@ -60,6 +72,8 @@ function transformCodeBlocks(
     const marker = match?.[1]
     const rest = match?.[2] ?? ''
     const blank = !line.trim()
+    const cols = countLeadingColumns(line)
+    const listMatch = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+/.exec(line)
 
     if (fence) {
       output.push(transformBlock(line))
@@ -71,9 +85,14 @@ function transformCodeBlocks(
       flushPlain()
       fence = marker
       indented = false
+      listContentIndent = null
       output.push(transformBlock(line))
-    } else if ((previousBlank || indented) && /^(?: {4}|\t)/.test(line) &&
-      !/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
+    } else if (
+      includeIndented &&
+      (previousBlank || indented) &&
+      !listMatch &&
+      cols >= (listContentIndent !== null ? listContentIndent + 4 : 4)
+    ) {
       flushPlain()
       indented = true
       output.push(transformBlock(line))
@@ -82,6 +101,11 @@ function transformCodeBlocks(
       output.push(line)
     } else {
       indented = false
+      if (listMatch) {
+        listContentIndent = countLeadingColumns(listMatch[0])
+      } else if (listContentIndent !== null && cols < listContentIndent) {
+        listContentIndent = null
+      }
       plain.push(line)
     }
     if (!fence && !(marker && !rest.trim())) previousBlank = blank
@@ -94,20 +118,22 @@ const identity = (text: string) => text
 const mask = (text: string) => text.replace(/[^\n]/g, ' ')
 
 function maskCodeBlocks(input: string): string {
-  return transformCodeBlocks(input, identity, mask)
+  return transformCodeBlocks(input, identity, mask, true)
 }
 
 function stripFencedAndInlineCode(input: string): string {
   return transformCodeBlocks(input.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'),
     (text) => splitInlineCodeSegments(text).map((segment) => segment.isCode ? mask(segment.text) : segment.text).join(''),
-    mask
+    mask,
+    true
   )
 }
 
 function transformOutsideCode(input: string, transform: (segment: string) => string): string {
   return transformCodeBlocks(input.replace(/\r\n/g, '\n'),
     (text) => splitInlineCodeSegments(text).map((segment) => segment.isCode ? segment.text : transform(segment.text)).join(''),
-    identity
+    identity,
+    false
   )
 }
 

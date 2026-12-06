@@ -393,3 +393,32 @@ it('rejects an oversized local attachment before archiving it', () => {
   expect(() => archiveRawAttachment(root, file, 'en')).toThrow(/50 MB/)
   expect(fs.existsSync(path.join(root, 'raw/_attachments'))).toBe(false)
 })
+
+it('handles XLSX backslash targets, XML namespaces, title dots, Windows reserved names, and DOCX zip-bomb limits', async () => {
+  const root = makeTmpDir()
+  const xlsx = path.join(root, 'ns.xlsx')
+  const zip = new JSZip()
+  zip.file('xl/workbook.xml', '<x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheets><x:sheet r:id="rId1" name="1. Intro & Node.js"/></x:sheets></x:workbook>')
+  zip.file('xl/_rels/workbook.xml.rels', '<pr:Relationships><pr:Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets\\Sheet1.xml"/></pr:Relationships>')
+  zip.file('xl/worksheets/Sheet1.xml', '<worksheet><row><c r="A1" t="inlineStr"><is><t>Backslash OK</t></is></c></row></worksheet>')
+  fs.writeFileSync(xlsx, await zip.generateAsync({ type: 'nodebuffer' }))
+  const converted = await convertLocalFileToMarkdown(xlsx, 'en')
+  expect(converted.body).toContain('Backslash OK')
+
+  const txtFile = path.join(root, '1. Introduction to Node.js.txt')
+  fs.writeFileSync(txtFile, 'Hello world', 'utf-8')
+  const txtPreview = await convertLocalFileToMarkdown(txtFile, 'en')
+  expect(txtPreview.suggestedFileName).toBe('1. Introduction to Node.js.md')
+
+  const reservedFile = path.join(root, 'CON.txt')
+  fs.writeFileSync(reservedFile, 'Reserved name', 'utf-8')
+  const reservedPreview = await convertLocalFileToMarkdown(reservedFile, 'en')
+  expect(reservedPreview.suggestedFileName).toBe('CON_file.md')
+
+  // DOCX zip-bomb protection (> 50 MB uncompressed inside small compressed zip)
+  const bombPath = path.join(root, 'bomb.docx')
+  const bombZip = new JSZip()
+  bombZip.file('word/document.xml', 'a'.repeat(51 * 1024 * 1024))
+  fs.writeFileSync(bombPath, await bombZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 9 } }))
+  await expect(convertLocalFileToMarkdown(bombPath, 'en')).rejects.toThrow(/50 MB/)
+})

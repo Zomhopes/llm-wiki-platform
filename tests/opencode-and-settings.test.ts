@@ -728,3 +728,21 @@ it('reports an HTML models response as an unsuccessful live probe', async () => 
   })
   expect(result.probeStatus).toBe('network_error')
 })
+
+it('clears legacy runs without workspaceId when clearing active workspace history', () => {
+  const state = makeTempDir()
+  const runsDir = path.join(state, 'runs')
+  fs.mkdirSync(runsDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(runsDir, 'opencode-runs.json'),
+    JSON.stringify([
+      { id: 'legacy-1', templateId: 'custom', title: 'Legacy', prompt: 'p', status: 'success', startedAt: '2026-01-01T00:00:00Z', output: '' },
+      { id: 'ws1-1', workspaceId: 'ws-1', templateId: 'custom', title: 'WS1', prompt: 'p', status: 'success', startedAt: '2026-01-02T00:00:00Z', output: '' },
+      { id: 'ws2-1', workspaceId: 'ws-2', templateId: 'custom', title: 'WS2', prompt: 'p', status: 'success', startedAt: '2026-01-03T00:00:00Z', output: '' }
+    ]),
+    'utf-8'
+  )
+  const manager = new OpenCodeManager(state, '', () => {})
+  const remaining = manager.clearRuns('ws-1')
+  expect(remaining.map((r) => r.id)).toEqual(['ws2-1'])
+})

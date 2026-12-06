@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
@@ -92,6 +91,7 @@ import {
   clampBoundsToVisibleDisplay,
   getExternalEditorTarget,
   isAllowedAppNavigation,
+  isSafeExternalOpenPath,
   resolveWikiAsset
 } from './services/main-ipc-guards'
 import { OpenCodeManager } from './services/opencode-manager'
@@ -118,6 +118,7 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuitting = false
+let forceQuitAfterCancel = false
 let hasUnsavedEditorChanges = false
 let lastWindowBounds: Electron.Rectangle | null = null
 let refreshTrayMenu: (() => void) | null = null
@@ -230,6 +231,9 @@ function queueWorkspaceWrite<T>(operation: (workspace: WorkspaceInfo) => Promise
   const workspace = getActiveWorkspace()
   return globalWriteQueue.run(async () => {
     assertNoActiveAiExecute()
+    if (!settings.workspaces.some((w) => w.id === workspace.id) || !fs.existsSync(workspace.path)) {
+      throw new Error(translate(settings.language, 'main.err.workspaceNotFound'))
+    }
     return operation(workspace)
   })
 }
@@ -599,6 +603,7 @@ function registerIpcHandlers(): void {
   }))
 
   ipcMain.handle('workspace:remove', (_e, workspaceId: string) => workspaceChanges.run(async () => {
+    await globalWriteQueue.run(async () => undefined)
     const prevActive = settings.activeWorkspaceId
     settings = removeWorkspace(stateDir, settings, workspaceId)
     if (prevActive === workspaceId) {
@@ -634,6 +639,9 @@ function registerIpcHandlers(): void {
       }
       if (target.uri) await shell.openExternal(target.uri)
     } catch {
+      if (!isSafeExternalOpenPath(abs)) {
+        throw new Error(translate(settings.language, 'main.err.rawUnsupportedExt', { name: path.basename(abs) }))
+      }
       const error = await shell.openPath(abs)
       if (error) throw new Error(error)
     }
@@ -764,7 +772,8 @@ function registerIpcHandlers(): void {
       return uploaded
     })
   )
-  const renderWebPageInHiddenWindow = async (targetUrl: string): Promise<string> => {
+  const ingestBrowserQueue = new SingleWriterQueue()
+  const renderWebPageInHiddenWindow = (targetUrl: string): Promise<string> => ingestBrowserQueue.run(async () => {
     const lang = settings.language
     const safeUrl = await assertSafePublicUrl(targetUrl, lang)
     const win = new BrowserWindow({
@@ -775,22 +784,25 @@ function registerIpcHandlers(): void {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        partition: `ingest-${randomUUID()}`
+        partition: 'ingest-isolated'
       }
     })
     const ingestSession = win.webContents.session
+    const onWillDownload = (event: Electron.Event) => event.preventDefault()
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     ingestSession.setPermissionRequestHandler((_contents, _permission, reply) => reply(false))
     ingestSession.setPermissionCheckHandler(() => false)
-    ingestSession.on('will-download', (event) => event.preventDefault())
+    ingestSession.on('will-download', onWillDownload)
     const browserAbort = new AbortController()
     const requestedHosts = new Set<string>()
+    let totalRequests = 0
     win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     ingestSession.webRequest.onBeforeRequest((details, reply) => {
       try {
         const url = parsePublicHttpUrl(details.url, lang)
         requestedHosts.add(url.hostname)
-        reply({ cancel: requestedHosts.size > 100 })
+        totalRequests++
+        reply({ cancel: requestedHosts.size > 100 || totalRequests > 200 })
       } catch {
         reply({ cancel: true })
       }
@@ -808,7 +820,7 @@ function registerIpcHandlers(): void {
           method: request.method,
           signal: AbortSignal.any([request.signal, browserAbort.signal]),
           headers
-        }, lang)
+        }, lang, { maxBytes: 10 * 1024 * 1024 })
       } catch {
         return new Response(null, { status: 502 })
       }
@@ -882,11 +894,12 @@ function registerIpcHandlers(): void {
       if (!win.isDestroyed()) {
         win.destroy()
       }
+      ingestSession.removeListener('will-download', onWillDownload)
       for (const scheme of intercepted) ingestSession.protocol.unhandle(scheme)
       ingestSession.webRequest.onBeforeRequest(null)
       await ingestSession.clearStorageData().catch((err) => console.warn('[ingest] Could not clear session:', err))
     }
-  }
+  })
 
   ipcMain.handle('raw:previewUrlIngest', (_e, url: string) =>
     fetchWebUrlToMarkdown(url, {
@@ -969,20 +982,31 @@ function registerIpcHandlers(): void {
             items.push({ sourcePath: src, sourceName, status: 'ok', relPath: written })
           } else if (isSupportedIngestFile(src)) {
             const preview = await convertLocalFileToMarkdown(src, settings.language)
-            const attachmentRelPath = archiveRawAttachment(ws.path, src, settings.language)
-            const parsed = parseMarkdownDoc(preview.markdown)
-            const finalMarkdown = serializeMarkdownDoc(
-              { ...parsed.frontmatter, attachment: attachmentRelPath },
-              parsed.body
-            )
             const targetRel = resolveUniqueRawMarkdownRel(
               ws.path,
               targetDirRel || 'raw/uploads',
               preview.suggestedFileName,
               settings.ignoredRawDirs
             )
-            updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(targetRel))
-            const written = writeRawMarkdownFile(ws.path, targetRel, finalMarkdown, settings.ignoredRawDirs)
+            const attachmentRelPath = archiveRawAttachment(ws.path, src, settings.language)
+            const parsed = parseMarkdownDoc(preview.markdown)
+            const finalMarkdown = serializeMarkdownDoc(
+              { ...parsed.frontmatter, attachment: attachmentRelPath },
+              parsed.body
+            )
+            let written: string
+            try {
+              updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(targetRel))
+              written = writeRawMarkdownFile(ws.path, targetRel, finalMarkdown, settings.ignoredRawDirs)
+            } catch (writeErr) {
+              try {
+                const orphanAbs = assertRawAttachmentPath(ws.path, attachmentRelPath)
+                if (fs.existsSync(orphanAbs)) fs.rmSync(orphanAbs, { force: true })
+              } catch {
+                // ignore cleanup errors
+              }
+              throw writeErr
+            }
             updateWorkspaceWatcher(ws, () => rawWatcher.ensureRawWatcher())
             updateWorkspaceWatcher(ws, () => rawWatcher.enqueue(written, 'added'))
             const hasWarn = preview.warnings.length > 0
@@ -1224,11 +1248,15 @@ app.on('before-quit', (event) => {
     }
     hasUnsavedEditorChanges = false
   }
-  if (openCodeManager.hasActiveRuns()) {
+  if (!forceQuitAfterCancel && openCodeManager.hasActiveRuns()) {
     event.preventDefault()
     if (!isQuitting) {
       isQuitting = true
-      void openCodeManager.cancelAllRunsAndWait().finally(() => app.quit())
+      const quitTimeout = new Promise<void>((resolve) => setTimeout(resolve, 5_000))
+      void Promise.race([openCodeManager.cancelAllRunsAndWait(), quitTimeout]).finally(() => {
+        forceQuitAfterCancel = true
+        app.quit()
+      })
     }
     return
   }

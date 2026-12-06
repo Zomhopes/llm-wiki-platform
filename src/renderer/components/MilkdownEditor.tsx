@@ -175,6 +175,13 @@ export const MilkdownEditor: React.FC<MilkdownEditorProps> = ({
             if (md !== prev && !cancelled) {
               const clean = postprocessWikilinkImages(md)
               setBody(clean)
+              if (
+                clean === savingMdRef.current ||
+                (lastSavedMdRef.current !== null && clean === lastSavedMdRef.current)
+              ) {
+                return
+              }
+              lastSavedMdRef.current = null
               markDirty(true)
             }
           })
@@ -347,6 +354,7 @@ export const MilkdownEditor: React.FC<MilkdownEditorProps> = ({
       if (mountedRef.current && editRevisionRef.current === saveRev &&
         (savedMarkdown === undefined || readLiveMarkdown() === savedMarkdown)) {
         lastSavedMdRef.current = savedMarkdown ?? null
+        if (savedMarkdown !== undefined) setBody(savedMarkdown)
         markDirty(false)
       }
     } catch (err: unknown) {

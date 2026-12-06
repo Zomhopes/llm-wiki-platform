@@ -6,6 +6,14 @@ import { isIgnoredRawRel } from './raw-manager'
 import { assertInsideVault, normalizeRelPath, resolveRealOrLexical } from './safety'
 
 const ALLOWED_ASSET_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp', '.ico', '.pdf'])
+const SAFE_EXTERNAL_OPEN_EXTS = new Set([
+  '.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.csv', '.pdf',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp', '.ico'
+])
+
+export function isSafeExternalOpenPath(absPath: string): boolean {
+  return SAFE_EXTERNAL_OPEN_EXTS.has(path.extname(absPath).toLowerCase())
+}
 
 function isHiddenPath(relativePath: string): boolean {
   return relativePath.split('/').some((part) => !part || part.startsWith('.'))
@@ -34,7 +42,7 @@ export function resolveWikiAsset(root: string, requestUrl: string, ignoredRawDir
     if (found) return found
   }
 
-  const baseName = path.basename(rel).toLowerCase()
+  const baseName = path.basename(rel).normalize('NFC').toLowerCase()
   const rawDir = assertInsideVault(realRoot, 'raw')
   if (isHiddenPath(normalizeRelPath(path.relative(realRoot, rawDir)))) return null
   const stack = fs.existsSync(rawDir) ? [rawDir] : []
@@ -45,7 +53,7 @@ export function resolveWikiAsset(root: string, requestUrl: string, ignoredRawDir
       const abs = path.join(dir, entry.name)
       if (isIgnoredRawRel(normalizeRelPath(path.relative(rawDir, abs)), ignoredRawDirs)) continue
       if (entry.isDirectory()) stack.push(abs)
-      else if (entry.isFile() && entry.name.toLowerCase() === baseName) {
+      else if (entry.isFile() && entry.name.normalize('NFC').toLowerCase() === baseName) {
         const found = findFile(abs)
         if (found) return found
       }
@@ -119,6 +127,11 @@ export function getExternalEditorTarget(
     typora: { app: 'Typora', cli: 'typora', scheme: null }
   }[editor]
   if (platform === 'darwin') return { command: { file: 'open', args: ['-a', editorInfo.app, abs] } }
-  const uri = editorInfo.scheme ? editorInfo.scheme + '://file' + pathToFileURL(abs).pathname : undefined
+  let uri: string | undefined
+  if (editorInfo.scheme) {
+    const fileUrl = pathToFileURL(abs)
+    const hostPrefix = fileUrl.hostname ? `//${fileUrl.hostname}` : ''
+    uri = `${editorInfo.scheme}://file${hostPrefix}${fileUrl.pathname}`
+  }
   return { command: { file: editorInfo.cli, args: [abs] }, uri }
 }

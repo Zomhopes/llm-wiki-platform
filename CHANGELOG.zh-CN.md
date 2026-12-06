@@ -2,6 +2,29 @@
 
 > 英文版见 [CHANGELOG.md](./CHANGELOG.md)。
 
+## [1.0.17] - 2026-12-06
+
+### 修复与加固
+
+- **OpenCode 在线更新与快照稳定性**：
+  - 将在线更新解压重构为流式写临时文件（解压体积上限提升至 512 MiB），彻底修复 Windows 端 `opencode.exe`（258 MiB）超过 256 MiB 缓冲上限导致热更新 100% 失败的问题，并恢复 Windows `System32\tar.exe` 优先定位与 PowerShell 安全解压兜底。
+  - 加固任务取消收尾逻辑，确保 Windows `taskkill` 竞态异常不会跳过阶段 2 回滚快照生成与差异统计。
+  - 修复维护备份基线采集过早拒绝 `wiki/` 非 `.md` 图片软链或 `scripts/node_modules` 软链的问题；为 `rebuildFromSource()` 补齐活跃任务锁校验；修复 `extractReportSummary()` 未跳过 `~~~` 围栏、`wrapReportPrompt()` 中文模式 JSON 示例占位符退化为英文，以及按工作区清空历史时无法清除旧版无 `workspaceId` 记录的问题。
+- **编辑器与 Markdown 无损往返**：
+  - 修复 Crepe 模式下停止输入 200ms 内按 `Cmd/Ctrl+S` 保存后因防抖回调未比对 `savingMdRef` / `lastSavedMdRef` 导致重新变脏或卡在「未保存」的问题。
+  - 修复含括号的图片文件名（如 `![[raw/assets/screenshot (1).png]]`）在 Crepe 往返后被截断损坏以及 Windows 反斜杠图片路径 404 的问题。
+  - 修复 `transformOutsideCode` 误将嵌套列表 4 空格续行段落当作缩进代码块导致双链/图片转义残留损坏的问题，并归并含行内代码标题提取出的连续空白。
+- **主进程并发、安全落盘与跨平台边界**：
+  - 在 `queueWorkspaceWrite` 执行前二次校验工作区存活与目录存在，并在 `workspace:remove` 前排空写队列，杜绝向已移除工作区落盘重建目录。
+  - 为 `before-quit` 等待 OpenCode 退出增加 5 秒超时兜底，防止子进程占住管道导致应用永久无法退出。
+  - 修复 Windows 外部编辑器 URI 丢失 UNC 主机名的问题，为 `shell.openPath` 兜底补充安全文档/媒体扩展名白名单；修复 macOS NFD 文件名在 `resolveWikiAsset` 中的 404 问题；补齐 `scripts/fetch-opencode.mjs` 异常时的 staging 临时文件清理。
+  - 修复 `softDeleteRawFile` 附件移动失败时误写虚假元数据并在 `meta.json` 写失败时尽力回滚；为 `moveFileSafe` 同卷路径补齐 Windows 锁重试与覆盖保护；修复 `commitSnapshot` 裁剪快照未保护当前快照及未隔离异常的问题；为 `restoreSnapshot` 预检补齐目录冲突拦截，并兼容 Windows 覆写只读文件。
+- **Raw 摄取、同步与界面交互回归**：
+  - 为 DOCX（`mammoth`）转换补齐 50 MB ZIP 解压体积上限校验；为 SPA 隐藏浏览器抓取增加单响应 10 MB 与总请求 200 次上限，并改用串行复用的固定内存分区 `ingest-isolated` 消除 Electron `Session` 泄漏。
+  - 修复 XLSX `workbook.xml.rels` 对 Windows 反斜杠路径、XML 命名空间前缀及大小写路径的兼容；修复 `sanitizeFileBaseName` 截断含句点标题（如 `1. Introduction`、`Node.js`）与未过滤 Windows 保留设备名（`CON`/`NUL` 等）的问题；补齐 `raw:importFilesBatch` 失败时的孤儿附件清理。
+  - 修复 macOS/Windows 大小写不敏感文件系统下仅改大小写重命名误触发级联删库、删除 Raw 时重复剥离 frontmatter，以及 `queue` 模式下并发点击同步丢弃二次刷队的问题。
+  - 修复「设置 → 工作区」操作后被踢回「常规」分组、`WikiEditorPage` 外部重载被后台 `pages` 刷新静默取消、`PageDetailDrawer` 归档期间关抽屉跳过全站刷新，以及英文模式下自定义任务与模板快捷入口遗漏语言传递的问题。
+
 ## [1.0.16] - 2026-12-06
 
 ### 修复

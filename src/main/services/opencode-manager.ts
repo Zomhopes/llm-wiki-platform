@@ -10,7 +10,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { setTimeout as delay } from 'node:timers/promises'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createSnapshotFromBuffers, writeFileAtomic } from './safety'
+import { createSnapshotFromBuffers, renameReplacingFile, writeFileAtomic } from './safety'
 import {
   OPENCODE_BIN_NAME,
   buildAugmentedEnv,
@@ -919,7 +919,7 @@ export class OpenCodeManager {
 
   clearRuns(workspaceId?: string): OpenCodeRun[] {
     this.runs = this.runs.filter((r) => r.status === 'running' || this.activeProcs.has(r.id) ||
-      (workspaceId !== undefined && r.workspaceId !== workspaceId))
+      (workspaceId !== undefined && r.workspaceId !== undefined && r.workspaceId !== workspaceId))
     this.saveRunHistory()
     return this.listRuns()
   }
@@ -1148,8 +1148,14 @@ export class OpenCodeManager {
           finished = true
           if (emitTimer) clearTimeout(emitTimer)
           const termination = this.cancellingRuns.get(run.id)
+          if (termination) {
+            try {
+              await termination
+            } catch (termErr) {
+              console.warn('[opencode] Process termination reported an error during cancel:', termErr)
+            }
+          }
           try {
-            if (termination) await termination
             parser.feedStdout(stdoutDecoder.end())
             parser.feedStderr(stderrDecoder.end())
             parser.flush()
@@ -1158,16 +1164,16 @@ export class OpenCodeManager {
             applySnapshot(failed)
             if (processError) run.errorMessage = formatFriendlyError(processError.message, this.language)
             if (failed && !run.errorMessage) run.errorMessage = translate(this.language, 'ocManager.runFailed')
+          } catch (err) {
+            run.status = 'error'
+            run.errorMessage = formatFriendlyError(String(err), this.language)
+          } finally {
             finalizeBackupSnapshotIfNeeded()
             try {
               run.fileChanges = beforeSnapshot ? diffVaultSnapshots(beforeSnapshot, vaultRoot) : []
             } catch {
               run.fileChanges = []
             }
-          } catch (err) {
-            run.status = 'error'
-            run.errorMessage = formatFriendlyError(String(err), this.language)
-          } finally {
             run.activeStepText = undefined
             run.exitCode = code
             run.endedAt = new Date().toISOString()
@@ -1203,7 +1209,10 @@ export class OpenCodeManager {
       try {
         await execFileAsync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { timeout: timeoutMs })
       } catch (err) {
-        if (proc.exitCode === null && proc.signalCode === null && !proc.kill('SIGKILL')) throw err
+        const execErr = err as NodeJS.ErrnoException & { code?: number | string; stderr?: string; stdout?: string }
+        const msg = `${execErr.message ?? ''} ${execErr.stderr ?? ''} ${execErr.stdout ?? ''}`.toLowerCase()
+        const alreadyExited = String(execErr.code) === '128' || msg.includes('not found') || msg.includes('没有找到')
+        if (!alreadyExited && proc.exitCode === null && proc.signalCode === null && !proc.kill('SIGKILL')) throw err
       }
       return
     }
@@ -1270,8 +1279,8 @@ export class OpenCodeManager {
     if (process.platform === 'win32') {
       throw new Error('Windows 版已内置开箱即用的 OpenCode 引擎，暂不支持本地 bash 源码重编，请使用「检查在线更新」升级。')
     }
-    if (this.binaryOpRunning) {
-      throw new Error('已有 OpenCode 编译或更新任务正在进行中，请稍候')
+    if (this.binaryOpRunning || this.activeProcs.size > 0 || this.hasActiveExecuteRun()) {
+      throw new Error(translate(this.language, 'ocManager.binaryBusy'))
     }
     if (!fs.existsSync(sourcePath)) {
       throw new Error(`OpenCode 源码目录不存在：${sourcePath}`)
@@ -1297,7 +1306,7 @@ export class OpenCodeManager {
       }
       fs.chmodSync(stageBin, 0o755)
       const { stdout } = await execFileAsync(stageBin, ['--version'], {
-        env: buildAugmentedEnv(),
+        env: buildAugmentedEnv(this.runtimeIsolatedEnv),
         timeout: 8000
       })
       if (!stdout.trim()) {
@@ -1357,56 +1366,200 @@ export class OpenCodeManager {
     }
     this.binaryOpRunning = true
     let tmpDir: string | undefined
+    const stageBin = `${this.userBinPath}.staging.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
     try {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-upd-'))
       const isZip = new URL(assetUrl).pathname.toLowerCase().endsWith('.zip')
       const archivePath = path.join(tmpDir, isZip ? 'pkg.zip' : 'pkg.tar.gz')
       await downloadFile(assetUrl, archivePath)
-      const content = await readReleaseExecutable(archivePath, isZip)
       const executable = path.join(tmpDir, OPENCODE_BIN_NAME)
-      writeFileAtomic(executable, content, 0o755)
+      await extractReleaseExecutableToFile(archivePath, isZip, executable)
+      if (process.platform !== 'win32') {
+        fs.chmodSync(executable, 0o755)
+      }
       const { stdout } = await execFileAsync(executable, ['--version'], {
         env: buildAugmentedEnv(this.runtimeIsolatedEnv),
         timeout: 8000
       })
       if (!stdout.trim()) throw new Error('更新后校验 --version 失败')
-      writeFileAtomic(this.userBinPath, content, 0o755)
+      fs.mkdirSync(path.dirname(this.userBinPath), { recursive: true })
+      fs.copyFileSync(executable, stageBin)
+      if (process.platform !== 'win32') {
+        fs.chmodSync(stageBin, 0o755)
+      }
+      renameReplacingFile(stageBin, this.userBinPath)
       return await this.getStatus()
     } finally {
       this.binaryOpRunning = false
+      if (fs.existsSync(stageBin)) fs.rmSync(stageBin, { force: true })
       if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   }
 }
 
 const MAX_RELEASE_BYTES = 256 * 1024 * 1024
+const MAX_RELEASE_EXEC_BYTES = 512 * 1024 * 1024
 
-async function readReleaseExecutable(archivePath: string, isZip: boolean): Promise<Buffer> {
-  const unzip = isZip && process.platform !== 'win32'
-  const tool = unzip ? 'unzip' : 'tar'
-  const listArgs = unzip ? ['-Z1', archivePath] : [isZip ? '-tf' : '-tzf', archivePath]
-  const { stdout } = await execFileAsync(tool, listArgs, { timeout: 30_000 })
-  const paths = stdout.split(/\r?\n/).filter(Boolean)
+function findSingleReleaseExecutableEntry(entries: string[]): string {
   const executablePaths: string[] = []
-  for (const entry of paths) {
-    const clean = entry.replace(/^\.\//, '').replace(/\/$/, '')
+  for (const entry of entries) {
+    const clean = entry.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '')
     if (!clean && (entry === './' || entry === '.')) continue
     if (!/^[a-z0-9_.@+ /-]+$/i.test(clean) ||
       clean.split('/').some((segment) => !segment || segment === '..' || segment === '.')) {
       throw new Error('Invalid path in OpenCode release archive')
     }
-    if (!entry.endsWith('/') && path.posix.basename(clean).toLowerCase() === OPENCODE_BIN_NAME) {
+    if (!entry.endsWith('/') && !entry.endsWith('\\') && path.posix.basename(clean).toLowerCase() === OPENCODE_BIN_NAME) {
       executablePaths.push(entry)
     }
   }
   if (executablePaths.length !== 1) throw new Error(`Expected a single ${OPENCODE_BIN_NAME} in the release archive`)
-  const member = executablePaths[0]
-  const args = unzip ? ['-p', archivePath, member] : [isZip ? '-xOf' : '-xOzf', archivePath, '--', member]
-  const result = await execFileAsync(tool, args, {
-    encoding: 'buffer', maxBuffer: MAX_RELEASE_BYTES, timeout: 30_000
+  return executablePaths[0]
+}
+
+async function streamCommandStdoutToFile(
+  tool: string,
+  args: string[],
+  destPath: string,
+  maxBytes: number,
+  timeoutMs = 60_000
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(tool, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    let settled = false
+    let stderrText = ''
+    let writtenBytes = 0
+    const outStream = fs.createWriteStream(destPath)
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish(new Error(`Release archive extraction timed out (${tool})`))
+    }, timeoutMs)
+
+    const finish = (err?: Error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (err) {
+        outStream.destroy()
+        try {
+          if (fs.existsSync(destPath)) fs.rmSync(destPath, { force: true })
+        } catch {
+          // ignore cleanup errors
+        }
+        reject(err)
+      } else {
+        resolve()
+      }
+    }
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrText.length < 4096) stderrText += chunk.toString('utf8')
+    })
+
+    const limiter = new Transform({
+      transform(chunk: Buffer, _encoding, next) {
+        writtenBytes += chunk.length
+        if (writtenBytes > maxBytes) {
+          child.kill('SIGKILL')
+          next(new Error(`OpenCode release executable exceeds ${Math.round(maxBytes / (1024 * 1024))} MB`))
+          return
+        }
+        next(null, chunk)
+      }
+    })
+
+    const pipePromise = child.stdout
+      ? pipeline(child.stdout, limiter, outStream)
+      : Promise.reject(new Error(`No stdout from ${tool}`))
+
+    child.once('error', (err) => finish(err))
+    child.once('close', (code) => {
+      void pipePromise.then(() => {
+        if (code !== 0) {
+          finish(new Error(`Failed to extract release archive (${tool} exited with ${code}): ${stderrText.trim()}`))
+        } else if (writtenBytes === 0) {
+          finish(new Error('OpenCode release executable is empty'))
+        } else {
+          finish()
+        }
+      }, (pipeErr) => finish(pipeErr instanceof Error ? pipeErr : new Error(String(pipeErr))))
+    })
   })
-  if (result.stdout.length === 0) throw new Error('OpenCode release executable is empty')
-  return result.stdout
+}
+
+async function extractWindowsZipWithPowerShell(archivePath: string, destPath: string): Promise<void> {
+  const psScript = [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    '$zip = [System.IO.Compression.ZipFile]::OpenRead($env:OPENCODE_ARCHIVE_PATH)',
+    'try {',
+    '  $names = @($zip.Entries | ForEach-Object { $_.FullName })',
+    '  foreach ($n in $names) {',
+    '    $clean = ($n -replace "\\\\", "/").TrimStart("./").TrimEnd("/")',
+    '    if (-not $clean) { continue }',
+    '    if ($clean -notmatch "^[A-Za-z0-9_.@+ /-]+$" -or ($clean.Split("/") | Where-Object { $_ -eq "" -or $_ -eq "." -or $_ -eq ".." }).Count -gt 0) {',
+    '      throw "Invalid path in OpenCode release archive"',
+    '    }',
+    '  }',
+    '  $matches = @($zip.Entries | Where-Object { -not $_.FullName.EndsWith("/") -and -not $_.FullName.EndsWith("\\") -and ([System.IO.Path]::GetFileName(($_.FullName -replace "\\\\", "/")).ToLowerInvariant() -eq $env:OPENCODE_BIN_NAME.ToLowerInvariant()) })',
+    '  if ($matches.Count -ne 1) { throw "Expected a single executable in the release archive" }',
+    '  $entry = $matches[0]',
+    '  $maxBytes = [int64]$env:OPENCODE_MAX_EXEC_BYTES',
+    '  if ($entry.Length -le 0) { throw "OpenCode release executable is empty" }',
+    '  if ($entry.Length -gt $maxBytes) { throw "OpenCode release executable exceeds size limit" }',
+    '  $inStream = $entry.Open()',
+    '  $outStream = [System.IO.File]::Create($env:OPENCODE_DEST_PATH)',
+    '  try {',
+    '    $buf = New-Object byte[] 1048576',
+    '    [int64]$total = 0',
+    '    while (($read = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {',
+    '      $total += $read',
+    '      if ($total -gt $maxBytes) { throw "OpenCode release executable exceeds size limit" }',
+    '      $outStream.Write($buf, 0, $read)',
+    '    }',
+    '    if ($total -le 0) { throw "OpenCode release executable is empty" }',
+    '  } finally {',
+    '    $outStream.Dispose()',
+    '    $inStream.Dispose()',
+    '  }',
+    '} finally {',
+    '  $zip.Dispose()',
+    '}'
+  ].join('\n')
+
+  await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+    env: {
+      ...process.env,
+      OPENCODE_ARCHIVE_PATH: archivePath,
+      OPENCODE_DEST_PATH: destPath,
+      OPENCODE_BIN_NAME: OPENCODE_BIN_NAME,
+      OPENCODE_MAX_EXEC_BYTES: String(MAX_RELEASE_EXEC_BYTES)
+    },
+    timeout: 60_000
+  })
+}
+
+async function extractReleaseExecutableToFile(archivePath: string, isZip: boolean, destPath: string): Promise<void> {
+  const unzip = isZip && process.platform !== 'win32'
+  const systemWinTar = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+    : null
+  const tool = unzip ? 'unzip' : (systemWinTar && fs.existsSync(systemWinTar) ? systemWinTar : 'tar')
+  const listArgs = unzip ? ['-Z1', archivePath] : [isZip ? '-tf' : '-tzf', archivePath]
+
+  try {
+    const { stdout } = await execFileAsync(tool, listArgs, { timeout: 30_000 })
+    const paths = stdout.split(/\r?\n/).filter(Boolean)
+    const member = findSingleReleaseExecutableEntry(paths)
+    const extractArgs = unzip ? ['-p', archivePath, member] : [isZip ? '-xOf' : '-xOzf', archivePath, '--', member]
+    await streamCommandStdoutToFile(tool, extractArgs, destPath, MAX_RELEASE_EXEC_BYTES, 60_000)
+  } catch (err) {
+    if (isZip && process.platform === 'win32') {
+      await extractWindowsZipWithPowerShell(archivePath, destPath)
+      return
+    }
+    throw err
+  }
 }
 
 async function probeRemoteModels(

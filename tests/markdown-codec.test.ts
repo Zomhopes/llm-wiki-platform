@@ -145,3 +145,28 @@ it('shares frontmatter delimiters and normalization across editor modes', () => 
   expect(normalizeFrontmatter({ tags: '[ one, two ]', created: new Date('2026-12-06') }))
     .toEqual({ tags: ['one', 'two'], created: '2026-12-06' })
 })
+
+it('preserves parenthesized image filenames, Windows slashes, nested list continuations, and clean inline-code headings', () => {
+  const withParens = '![[raw/assets/screenshot (1).png]]'
+  const preview = preprocessWikilinkImages(withParens)
+  expect(preview).toBe('![raw/assets/screenshot (1).png](wiki-asset://vault/raw/assets/screenshot%20%281%29.png)')
+  expect(postprocessWikilinkImages(preview)).toBe(withParens)
+
+  const winSlash = '![[raw\\pic\\demo (2).png]]'
+  expect(postprocessWikilinkImages(preprocessWikilinkImages(winSlash))).toBe('![[raw/pic/demo (2).png]]')
+
+  const nestedListFromCrepe = [
+    '- Outer',
+    '  - Inner',
+    '',
+    '    Continuation with \\[\\[My\\_Page\\]\\] and !\\[\\[raw/pic (1).png\\]\\]'
+  ].join('\n')
+  const restored = restoreSyntaxFromCrepe(nestedListFromCrepe)
+  expect(restored).toContain('    Continuation with [[My_Page]] and ![[raw/pic (1).png]]')
+  expect(extractWikiLinks(restored)).toEqual(['My_Page', 'raw/pic (1).png'])
+
+  const headingWithInlineCode = '## Using `fetchPublicHttpResponse` for SSRF\n'
+  expect(extractOutlineHeadings(headingWithInlineCode)).toEqual([
+    { level: 2, text: 'Using for SSRF' }
+  ])
+})

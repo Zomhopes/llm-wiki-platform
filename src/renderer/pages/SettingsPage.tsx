@@ -40,6 +40,7 @@ interface SettingsPageProps {
   settings: AppSettings
   openCodeStatus: OpenCodeStatus | null
   initialSection?: SettingsSection
+  onSectionChange?: (section: SettingsSection) => void
   onUpdateSettings: (patch: Partial<AppSettings>, silent?: boolean) => Promise<void>
   onResetPreferences: () => Promise<void>
   onSwitchWorkspace: (workspaceId: string) => Promise<void>
@@ -59,6 +60,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
   openCodeStatus,
   initialSection = 'general',
+  onSectionChange,
   onUpdateSettings,
   onResetPreferences,
   onSwitchWorkspace,
@@ -234,7 +236,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             return (
               <button
                 key={item.id}
-                onClick={() => setSection(item.id)}
+                onClick={() => {
+                  setSection(item.id)
+                  onSectionChange?.(item.id)
+                }}
                 className="w-full text-left px-3 py-2.5 rounded-lg flex items-start gap-2.5 transition"
                 style={{
                   backgroundColor: active ? 'var(--accent-blue-soft)' : 'transparent',

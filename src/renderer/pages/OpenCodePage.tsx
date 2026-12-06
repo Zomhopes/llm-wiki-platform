@@ -146,7 +146,7 @@ export const OpenCodePage: React.FC<OpenCodePageProps> = ({
   const handleStartReport = (task: OpenCodeTemplate) => {
     setSelectedReplayId(null)
     const display = resolveTaskDisplay(task)
-    const reportPrompt = task.builtin !== false ? task.prompt : wrapReportPrompt(task.prompt)
+    const reportPrompt = task.builtin !== false ? task.prompt : wrapReportPrompt(task.prompt, { language })
     void onRunTask({
       templateId: task.id,
       title: display.name,

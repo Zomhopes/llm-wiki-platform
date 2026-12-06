@@ -240,6 +240,7 @@ async function main() {
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fetch-opencode-'))
+  const stage = `${targetBin}.staging.${process.pid}`
   try {
     const urlPath = new URL(asset.browser_download_url).pathname.toLowerCase()
     const archivePath = path.join(tmpDir, urlPath.endsWith('.zip') ? 'opencode.zip' : 'opencode.tar.gz')
@@ -253,7 +254,6 @@ async function main() {
     }
 
     fs.mkdirSync(path.dirname(targetBin), { recursive: true })
-    const stage = `${targetBin}.staging.${process.pid}`
     fs.copyFileSync(found, stage)
     if (process.platform !== 'win32') {
       fs.chmodSync(stage, 0o755)
@@ -262,6 +262,7 @@ async function main() {
     fs.renameSync(stage, targetBin)
     console.log(`[fetch-opencode] Installed ${spec.binName} (${info}) -> ${path.relative(repoRoot, targetBin)}`)
   } finally {
+    fs.rmSync(stage, { force: true })
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 }

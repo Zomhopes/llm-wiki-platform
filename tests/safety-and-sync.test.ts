@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   assertMaintenanceWritable,
   assertRawMarkdownPath,
+  commitSnapshot,
   createSnapshot,
   listSnapshots,
   prependLogEntry,
@@ -470,4 +471,49 @@ it('rolls back a first sync triggered by a modified Raw note and removes newly c
   const rollback = restoreSnapshot(state, 'vault', root, result.snapshotId!)
   expect(rollback.removed).toEqual(expect.arrayContaining(['index.md', 'log.md', ...result.createdSources]))
   expect(fs.readFileSync(path.join(root, 'raw/example.md'), 'utf8')).toContain('A new note')
+})
+
+it('preserves active snapshot on commitSnapshot prune, blocks directory overwrite on restoreSnapshot, and avoids false attachment metadata on soft delete', () => {
+  const root = makeTempDir()
+  const state = path.join(root, 'state')
+  fs.mkdirSync(path.join(root, 'wiki'), { recursive: true })
+  const pageA = path.join(root, 'wiki/a.md')
+  const pageB = path.join(root, 'wiki/b.md')
+  fs.writeFileSync(pageA, '# A old')
+  fs.writeFileSync(pageB, '# B old')
+
+  const snap = createSnapshot(state, 'vault', root, ['wiki/a.md', 'wiki/b.md'], 'test')
+  commitSnapshot(state, 'vault', snap.id, 1)
+  expect(listSnapshots(state, 'vault').some((s) => s.id === snap.id)).toBe(true)
+
+  // Replace wiki/b.md with a directory -> restoreSnapshot must fail preflight without touching wiki/a.md
+  fs.writeFileSync(pageA, '# A modified')
+  fs.unlinkSync(pageB)
+  fs.mkdirSync(pageB)
+  expect(() => restoreSnapshot(state, 'vault', root, snap.id)).toThrow()
+  expect(fs.readFileSync(pageA, 'utf8')).toBe('# A modified')
+  expect(listSnapshots(state, 'vault').find((s) => s.id === snap.id)?.status).toBe('committed')
+
+  // Soft delete with attachment move failure must not record attachmentRelPath in meta.json
+  fs.mkdirSync(path.join(root, 'raw/_attachments'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'raw/note.md'), '# Note')
+  fs.writeFileSync(path.join(root, 'raw/_attachments/doc.pdf'), 'pdf')
+  const origRename = fs.renameSync
+  const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((src, dst) => {
+    if (String(src).endsWith('doc.pdf')) {
+      const err = new Error('busy') as NodeJS.ErrnoException
+      err.code = 'EBUSY'
+      throw err
+    }
+    return origRename(src, dst)
+  })
+  try {
+    const trash = softDeleteRawFile(state, 'vault', root, 'raw/note.md', [], {
+      attachmentRelPath: 'raw/_attachments/doc.pdf'
+    })
+    expect(trash.attachmentRelPath).toBeUndefined()
+    expect(fs.existsSync(path.join(root, 'raw/_attachments/doc.pdf'))).toBe(true)
+  } finally {
+    renameSpy.mockRestore()
+  }
 })

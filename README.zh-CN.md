@@ -128,5 +128,5 @@ pnpm run dist:win   # Windows x64 NSIS Setup.exe
 ## 开源协议与更多文档
 
 - 本项目基于 [MIT License](./LICENSE) 开源。
-- 完整更新日志见 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)（英文版见 [CHANGELOG.md](./CHANGELOG.md)，当前版本 `v1.0.16`）。
+- 完整更新日志见 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)（英文版见 [CHANGELOG.md](./CHANGELOG.md)，当前版本 `v1.0.17`）。
 - 架构边界与开发维护规范见 [AGENTS.md](./AGENTS.md)。

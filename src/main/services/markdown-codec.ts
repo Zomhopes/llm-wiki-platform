@@ -101,7 +101,8 @@ export function extractOutlineHeadings(body: string): { level: number; text: str
   for (const line of withoutCode.split('\n')) {
     const m = /^(#{1,4})\s+(.+?)\s*$/.exec(line)
     if (m) {
-      headings.push({ level: m[1].length, text: m[2] })
+      const normalized = m[2].replace(/\s+/g, ' ').trim()
+      if (normalized) headings.push({ level: m[1].length, text: normalized })
     }
   }
   return headings

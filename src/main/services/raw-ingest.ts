@@ -3,7 +3,7 @@ import path from 'node:path'
 import net from 'node:net'
 import http from 'node:http'
 import https from 'node:https'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import dns from 'node:dns/promises'
 import { parseHTML } from 'linkedom'
@@ -68,15 +68,25 @@ export function detectSourceType(filePath: string): RawIngestSourceType | null {
   }
 }
 
-export function sanitizeFileBaseName(rawName: string, fallback = 'untitled'): string {
-  const cleaned = rawName
-    .replace(/\.[^.]+$/, '')
+const WINDOWS_RESERVED_BASENAMES = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
+
+export function sanitizeFileBaseName(
+  rawName: string,
+  fallback = 'untitled',
+  opts?: { stripExtension?: boolean }
+): string {
+  const stripExtension = opts?.stripExtension !== false
+  const withoutExt = stripExtension ? rawName.replace(/\.[^.]+$/, '') : rawName
+  let cleaned = withoutExt
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^\.+|\.+$/g, '')
     .slice(0, 80)
     .trim()
+  if (cleaned && WINDOWS_RESERVED_BASENAMES.test(cleaned)) {
+    cleaned = `${cleaned}_file`
+  }
   return cleaned || fallback
 }
 
@@ -225,10 +235,12 @@ export async function assertSafePublicUrl(
 export function fetchPublicHttpResponse(
   rawUrl: string,
   init: RequestInit,
-  language: AppLanguage
+  language: AppLanguage,
+  opts?: { maxBytes?: number }
 ): Promise<Response> {
   const url = parsePublicHttpUrl(rawUrl, language)
   const transport = url.protocol === 'https:' ? https : http
+  const maxBytes = opts?.maxBytes
   return new Promise((resolve, reject) => {
     const requestHeaders = new Headers(init.headers)
     requestHeaders.set('Accept-Encoding', 'identity')
@@ -278,6 +290,29 @@ export function fetchPublicHttpResponse(
           incoming.on('error', (err) => decoder.destroy(err))
           decoder.on('close', () => incoming.destroy())
           body = incoming.pipe(decoder)
+        }
+        if (maxBytes !== undefined) {
+          const contentLength = Number(headers.get('content-length'))
+          if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+            incoming.destroy()
+            reject(new Error(translate(language, 'main.err.ingestResponseTooLarge')))
+            return
+          }
+          let totalBytes = 0
+          const limiter = new Transform({
+            transform(chunk: Buffer, _enc, next) {
+              totalBytes += chunk.length
+              if (totalBytes > maxBytes) {
+                incoming.destroy()
+                next(new Error(translate(language, 'main.err.ingestResponseTooLarge')))
+                return
+              }
+              next(null, chunk)
+            }
+          })
+          body.on('error', (err) => limiter.destroy(err))
+          limiter.on('close', () => incoming.destroy())
+          body = body.pipe(limiter)
         }
         resolve(new Response(Readable.toWeb(body) as ReadableStream<Uint8Array>, { status, headers }))
       } catch (err) {
@@ -368,7 +403,7 @@ function buildPreviewPayload(params: {
     ? normalizedBody
     : `# ${cleanTitle}\n\n${normalizedBody}`
   const markdown = serializeMarkdownDoc(fm, bodyWithHeading)
-  const suggestedFileName = `${sanitizeFileBaseName(cleanTitle, 'imported')}.md`
+  const suggestedFileName = `${sanitizeFileBaseName(cleanTitle, 'imported', { stripExtension: false })}.md`
   return {
     sourceType: params.sourceType,
     title: cleanTitle,
@@ -642,18 +677,45 @@ function colRefToIndex(ref: string): number {
   return Math.max(0, idx - 1)
 }
 
+async function verifyZipUncompressedLimit(buf: Buffer, language: AppLanguage): Promise<void> {
+  const zip = await JSZip.loadAsync(buf)
+  let totalBytes = 0
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue
+    await new Promise<void>((resolve, reject) => {
+      const stream = entry.nodeStream('nodebuffer')
+      stream.on('error', reject)
+      stream.on('end', () => resolve())
+      stream.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.length
+        if (totalBytes > MAX_LOCAL_FILE_BYTES) {
+          stream.pause()
+          reject(new Error(translate(language, 'main.err.ingestExpandedFileTooLarge')))
+        }
+      })
+    })
+  }
+}
+
 async function convertXlsxBufferToMarkdown(buf: Buffer, language: AppLanguage): Promise<string> {
   const readEntry = createDocumentZipReader(language)
   const zip = await JSZip.loadAsync(buf)
+  const zipByLower = new Map<string, JSZip.JSZipObject>()
+  for (const [name, obj] of Object.entries(zip.files)) {
+    zipByLower.set(name.replace(/\\/g, '/').toLowerCase(), obj)
+  }
+  const getZipEntry = (relPath: string): JSZip.JSZipObject | undefined =>
+    zip.file(relPath) ?? zipByLower.get(relPath.replace(/\\/g, '/').toLowerCase())
+
   const sharedStrings: string[] = []
-  const ssFile = zip.files['xl/sharedStrings.xml']
+  const ssFile = getZipEntry('xl/sharedStrings.xml')
   if (ssFile) {
     const ssXml = await readEntry(ssFile)
-    const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g
+    const siRe = /<(?:[\w-]+:)?si\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?si>/g
     let sim: RegExpExecArray | null
     while ((sim = siRe.exec(ssXml)) !== null) {
       const parts: string[] = []
-      const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g
+      const tRe = /<(?:[\w-]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?t>/g
       let tm: RegExpExecArray | null
       while ((tm = tRe.exec(sim[1])) !== null) {
         parts.push(decodeXmlEntities(tm[1]))
@@ -663,34 +725,35 @@ async function convertXlsxBufferToMarkdown(buf: Buffer, language: AppLanguage): 
   }
 
   const sheetFiles = Object.keys(zip.files)
-    .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
+    .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name.replace(/\\/g, '/')))
     .sort((a, b) => Number(a.match(/sheet(\d+)\.xml$/i)?.[1]) - Number(b.match(/sheet(\d+)\.xml$/i)?.[1]))
   const attributes = (tag: string) => new Map(
     [...tag.matchAll(/([\w:-]+)\s*=\s*(["'])(.*?)\2/g)].map((m) => [m[1], decodeXmlEntities(m[3])])
   )
   const targets = new Map<string, string>()
-  const rels = zip.file('xl/_rels/workbook.xml.rels')
+  const rels = getZipEntry('xl/_rels/workbook.xml.rels')
   if (rels) {
-    for (const [tag] of (await readEntry(rels)).matchAll(/<Relationship\b[^>]*>/g)) {
+    for (const [tag] of (await readEntry(rels)).matchAll(/<(?:[\w-]+:)?Relationship\b[^>]*>/g)) {
       const fields = attributes(tag)
       const id = fields.get('Id')
       const target = fields.get('Target')
       if (!id || !target || fields.get('TargetMode') === 'External' ||
         !fields.get('Type')?.endsWith('/worksheet')) continue
-      const rel = path.posix.normalize(target.startsWith('/') ? target.slice(1) : `xl/${target}`)
-      if (rel.startsWith('xl/') && zip.file(rel)) targets.set(id, rel)
+      const normalizedTarget = target.replace(/\\/g, '/')
+      const rel = path.posix.normalize(normalizedTarget.startsWith('/') ? normalizedTarget.slice(1) : `xl/${normalizedTarget}`)
+      if (rel.startsWith('xl/') && getZipEntry(rel)) targets.set(id, rel)
     }
   }
 
-  const workbook = zip.file('xl/workbook.xml')
-  const sheets = workbook ? [...(await readEntry(workbook)).matchAll(/<sheet\b[^>]*>/g)]
+  const workbook = getZipEntry('xl/workbook.xml')
+  const sheets = workbook ? [...(await readEntry(workbook)).matchAll(/<(?:[\w-]+:)?sheet\b[^>]*>/g)]
     .map(([tag]) => attributes(tag)) : []
   const mappedPaths = sheets.map((sheet) => targets.get(sheet.get('r:id') ?? ''))
   const hasRelationships = targets.size > 0
   const sheetEntries = (sheets.length > 0 ? sheets : sheetFiles.map(() => new Map<string, string>()))
     .flatMap((sheet, i) => {
       const rel = hasRelationships && sheet.has('r:id') ? mappedPaths[i] : sheetFiles[i]
-      const file = rel ? zip.file(rel) : null
+      const file = rel ? getZipEntry(rel) : undefined
       return file ? [{ file, title: sheet.get('name') || `Sheet ${i + 1}` }] : []
     })
 
@@ -798,6 +861,7 @@ export async function convertLocalFileToMarkdown(
     body = extracted.markdown
   } else if (sourceType === 'docx') {
     const buf = fs.readFileSync(sourceFilePath)
+    await verifyZipUncompressedLimit(buf, language)
     const htmlRes = await mammoth.convertToHtml({ buffer: buf })
     const td = createTurndown()
     body = td.turndown(htmlRes.value || '')

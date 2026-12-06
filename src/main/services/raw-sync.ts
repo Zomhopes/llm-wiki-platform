@@ -18,6 +18,7 @@ import {
   createSnapshot,
   formatDateYYYYMMDD,
   normalizeRelPath,
+  pathCompareKey,
   prependLogEntry,
   recordSnapshotCreatedFiles,
   resolveRealOrLexical,
@@ -400,7 +401,7 @@ function processDeletedRaw(
     }
 
     // Never blindly delete unanchored legacy sentences in body; flag them for OpenCode cleanup
-    const remainingLinks = extractWikiLinks(body).map((l) => l.toLowerCase())
+    const remainingLinks = extractWikiLinks(serializeMarkdownDoc(parsed.frontmatter, body)).map((l) => l.toLowerCase())
     const stillReferencesDeletedSource = remainingLinks.some((l) => deletedSourceNames.has(l))
 
     if (changed) {
@@ -562,6 +563,7 @@ export class RawWatcherManager {
   private startEpoch = 0
   private flushing = false
   private flushRequestedWhileBusy = false
+  private manualFlushRequested = false
   private autoFlushPauseCount = 0
   private watchingRaw = false
   private watchingWiki = false
@@ -612,6 +614,7 @@ export class RawWatcherManager {
     if (this.autoFlushPauseCount > 0 || !this.currentVaultId || !this.currentVaultRoot || this.pending.size === 0) return null
     if (this.flushing) {
       this.flushRequestedWhileBusy = true
+      this.manualFlushRequested = true
       return null
     }
     this.flushing = true
@@ -660,9 +663,15 @@ export class RawWatcherManager {
     } finally {
       this.flushing = false
       const requested = this.flushRequestedWhileBusy
+      const manual = this.manualFlushRequested
       this.flushRequestedWhileBusy = false
+      this.manualFlushRequested = false
       if (requested && !this.stopped && this.autoFlushPauseCount === 0 && this.pending.size > 0) {
-        if (this.getSyncMode() === 'auto') this.handleSyncPolicyChange()
+        if (manual) {
+          void this.flushQueue().catch((err) => console.error('[raw-sync] Follow-up flush failed:', err))
+        } else if (this.getSyncMode() === 'auto') {
+          this.handleSyncPolicyChange()
+        }
       }
     }
   }
@@ -714,16 +723,23 @@ export class RawWatcherManager {
       if (this.stopped || epoch !== this.startEpoch || !this.currentVaultRoot) return
       const currentFiles = scanRawMarkdownFiles(this.currentVaultRoot, this.ignoredDirs)
       const currentSet = new Set(currentFiles.map((f) => f.relPath))
+      const currentKeySet = new Set(currentFiles.map((f) => pathCompareKey(f.relPath)))
+      const knownKeySet = new Set(Array.from(this.knownRawPaths).map((p) => pathCompareKey(p)))
       for (const f of currentFiles) {
         if (!this.knownRawPaths.has(f.relPath) && !this.isSuppressed(f.relPath)) {
+          const isCaseOnlyRename = knownKeySet.has(pathCompareKey(f.relPath))
           this.knownRawPaths.add(f.relPath)
-          this.enqueue(f.relPath, 'added')
+          if (!isCaseOnlyRename) {
+            this.enqueue(f.relPath, 'added')
+          }
         }
       }
       for (const oldRel of Array.from(this.knownRawPaths)) {
         if (!currentSet.has(oldRel) && !this.isSuppressed(oldRel)) {
           this.knownRawPaths.delete(oldRel)
-          this.enqueue(oldRel, 'deleted')
+          if (!currentKeySet.has(pathCompareKey(oldRel))) {
+            this.enqueue(oldRel, 'deleted')
+          }
         }
       }
     }, this.settleMs)

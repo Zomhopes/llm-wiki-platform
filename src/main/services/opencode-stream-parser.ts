@@ -62,7 +62,7 @@ export function extractReportSummary(markdown: string, maxLen = 140): string {
 
   for (const block of blocks) {
     // 跳过纯代码块或分隔线
-    if (block.startsWith('```') || /^---+$/.test(block)) continue
+    if (block.startsWith('```') || block.startsWith('~~~') || /^---+$/.test(block)) continue
     const cleaned = block
       .replace(/^#{1,6}\s+/gm, '')
       .replace(/^>\s?/gm, '')
@@ -481,9 +481,17 @@ function collectMaintenanceFiles(vaultRoot: string, rejectLinks = false): Mainte
     if (!stat?.isDirectory()) return
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.name.startsWith('.')) continue
+      if (SKIP_DIRS.has(entry.name.toLowerCase())) continue
       const abs = path.join(dir, entry.name)
-      if (entry.isSymbolicLink() && rejectLinks) throw new Error('Cannot back up linked maintenance path ' + abs)
-      if (entry.isDirectory() && !SKIP_DIRS.has(entry.name.toLowerCase())) {
+      if (entry.isSymbolicLink()) {
+        if (!rejectLinks) continue
+        const targetStat = fs.statSync(abs, { throwIfNoEntry: false })
+        if (markdownOnly && !targetStat?.isDirectory() && !/\.md$/i.test(entry.name)) {
+          continue
+        }
+        throw new Error('Cannot back up linked maintenance path ' + abs)
+      }
+      if (entry.isDirectory()) {
         walk(abs, markdownOnly)
       } else if (entry.isFile() && (!markdownOnly || /\.md$/i.test(entry.name))) {
         addFile(abs)

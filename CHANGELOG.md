@@ -2,6 +2,29 @@
 
 > For detailed Chinese release notes, see [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md).
 
+## [1.0.17] - 2026-12-06
+
+### Fixed
+
+- **OpenCode Engine Updates & Snapshot Safety**:
+  - Replaced in-memory `maxBuffer` (256 MiB) release extraction with streaming extraction to disk (512 MiB executable limit), fixing 100% failure on Windows where `opencode.exe` exceeds 256 MiB, and restored `%SystemRoot%\System32\tar.exe` + PowerShell ZIP extraction fallback on Windows.
+  - Hardened task cancellation so `terminateProcessTree` races (e.g., Windows `taskkill` exit 128) never skip `finalizeBackupSnapshotIfNeeded()` or diff collection.
+  - Filtered `SKIP_DIRS` and non-Markdown symlinks in `wiki/` before rejecting links during backup baseline capture, added active-run lock guards to `rebuildFromSource()`, skipped `~~~` fences in `extractReportSummary()`, localized Chinese JSON placeholders in `wrapReportPrompt()`, and included legacy runs without `workspaceId` when clearing workspace history.
+- **Editor & Markdown Round-Trip Fidelity**:
+  - Fixed Crepe editor false dirty state after pressing `Cmd/Ctrl+S` within `@milkdown/plugin-listener`'s 200ms debounce window by honoring `savingMdRef` and `lastSavedMdRef`.
+  - Fixed parenthesized image filenames (`![[raw/assets/screenshot (1).png]]`) and Windows backslash paths in `wiki-images.ts` so Crepe preview and save no longer corrupt image links.
+  - Fixed `transformOutsideCode` and list-context tracking in `markdown-syntax.ts` so 4-space nested list continuation paragraphs are not misclassified as indented code blocks, and normalized collapsed whitespace in inline-code outline headings.
+- **Main Process Concurrency, Safety & Cross-Platform Hardening**:
+  - Validated workspace existence inside `queueWorkspaceWrite` and drained queued writes before `workspace:remove` to prevent writes into removed/deleted vaults.
+  - Added a 5-second timeout fallback in `before-quit` when waiting for active OpenCode runs so orphaned child stdio handles cannot block app exit indefinitely.
+  - Preserved UNC hostnames in Windows external editor URIs, restricted `shell.openPath` fallback to safe document/media extensions, normalized macOS NFD filenames in `resolveWikiAsset`, and cleaned staging files in `scripts/fetch-opencode.mjs`.
+  - Fixed `softDeleteRawFile` to record attachment metadata only after moving succeeds (with best-effort rollback on `meta.json` write failure), added Windows retry + conflict checks to same-volume `moveFileSafe`, isolated `pruneSnapshots(keepId)` in `commitSnapshot`, guarded `restoreSnapshot` preflight against directory targets, and handled Windows read-only target files in `writeFileAtomic`.
+- **Raw Ingestion, Sync & UI Regressions**:
+  - Added 50 MB uncompressed ZIP limit verification before DOCX (`mammoth`) conversion, bounded SPA response body size (10 MB) and request count (200), and reused a serialized isolated memory session (`ingest-isolated`) to prevent Electron `Session` leaks.
+  - Fixed XLSX `workbook.xml.rels` parsing for Windows backslashes, XML namespace prefixes, and case-insensitive ZIP paths; preserved dots in titles (`1. Introduction`, `Node.js`) while neutralizing Windows reserved device names (`CON`, `NUL`, etc.); cleaned orphan attachments on `raw:importFilesBatch` failure.
+  - Prevented case-only renames on macOS/Windows from triggering cascading deletes in `RawWatcherManager`, fixed `processDeletedRaw` double-frontmatter stripping, and ensured queued manual `flushQueue()` follow-ups execute in `queue` mode.
+  - Fixed Settings jumping back to General on workspace operations, `WikiEditorPage` cancelling `onReloadExternal` on background `pages` refresh, `PageDetailDrawer` skipping `refreshVaultData()` when closed mid-archive, and missing English language propagation in `OpenCodePage` and template dispatch.
+
 ## [1.0.16] - 2026-12-06
 
 ### Fixed

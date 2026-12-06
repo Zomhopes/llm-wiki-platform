@@ -15,7 +15,7 @@ export function pathCompareKey(p: string): string {
   return CASE_INSENSITIVE_FS ? p.toLowerCase() : p
 }
 
-function renameReplacingFile(src: string, dst: string): void {
+export function renameReplacingFile(src: string, dst: string): void {
   let waitMs = 15
   for (;;) {
     try {
@@ -31,20 +31,63 @@ function renameReplacingFile(src: string, dst: string): void {
 }
 
 export function writeFileAtomic(filePath: string, content: string | Buffer, mode?: number): void {
-  mode ??= fs.statSync(filePath, { throwIfNoEntry: false })?.mode
+  const existingStat = fs.statSync(filePath, { throwIfNoEntry: false })
+  mode ??= existingStat?.mode
   if (mode !== undefined) mode &= 0o777
   const dir = path.dirname(filePath)
   fs.mkdirSync(dir, { recursive: true })
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`)
+  const winReadOnly = process.platform === 'win32' && mode !== undefined && (mode & 0o200) === 0
+  const writeMode = winReadOnly ? (mode! | 0o200) : mode
+  let clearedDstReadOnly = false
   try {
-    fs.writeFileSync(tmpPath, content, typeof content === 'string' ? { encoding: 'utf-8', ...(mode !== undefined ? { mode } : {}) } : mode !== undefined ? { mode } : undefined)
+    fs.writeFileSync(
+      tmpPath,
+      content,
+      typeof content === 'string'
+        ? { encoding: 'utf-8', ...(writeMode !== undefined ? { mode: writeMode } : {}) }
+        : writeMode !== undefined
+          ? { mode: writeMode }
+          : undefined
+    )
     if (mode !== undefined && process.platform !== 'win32') {
       fs.chmodSync(tmpPath, mode)
     }
+    if (process.platform === 'win32' && existingStat && (existingStat.mode & 0o200) === 0) {
+      try {
+        fs.chmodSync(filePath, (existingStat.mode & 0o777) | 0o200)
+        clearedDstReadOnly = true
+      } catch {
+        // let rename report the error if chmod fails
+      }
+    }
     renameReplacingFile(tmpPath, filePath)
+    if (winReadOnly && mode !== undefined) {
+      try {
+        fs.chmodSync(filePath, mode)
+      } catch {
+        // ignore chmod restore failure on win32
+      }
+    }
   } catch (err) {
+    if (clearedDstReadOnly && existingStat) {
+      try {
+        fs.chmodSync(filePath, existingStat.mode & 0o777)
+      } catch {
+        // ignore restore error
+      }
+    }
     try {
-      if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true })
+      if (fs.existsSync(tmpPath)) {
+        if (process.platform === 'win32') {
+          try {
+            fs.chmodSync(tmpPath, 0o666)
+          } catch {
+            // ignore
+          }
+        }
+        fs.rmSync(tmpPath, { force: true })
+      }
     } catch {
       // ignore cleanup errors
     }
@@ -54,8 +97,11 @@ export function writeFileAtomic(filePath: string, content: string | Buffer, mode
 
 export function moveFileSafe(src: string, dst: string): void {
   fs.mkdirSync(path.dirname(dst), { recursive: true })
+  if (fs.existsSync(dst)) {
+    throw new Error(`目标位置已存在同名文件：${path.basename(dst)}`)
+  }
   try {
-    fs.renameSync(src, dst)
+    renameReplacingFile(src, dst)
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'EXDEV') {
       throw err
@@ -449,7 +495,11 @@ export function commitSnapshot(
   const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as BackupSnapshot
   meta.status = 'committed'
   writeFileAtomic(metaPath, JSON.stringify(meta, null, 2))
-  pruneSnapshots(stateDir, vaultId, maxSnapshots)
+  try {
+    pruneSnapshots(stateDir, vaultId, maxSnapshots, safeId)
+  } catch (err) {
+    console.warn('[safety] Failed to prune old snapshots after commit:', err)
+  }
 }
 
 export function listSnapshots(stateDir: string, vaultId: string): BackupSnapshot[] {
@@ -501,6 +551,10 @@ export function restoreSnapshot(
         throw new Error(`快照缺少备份文件：${rel}`)
       }
       const dst = assertSnapshotTarget(vaultRoot, rel)
+      const dstStat = fs.lstatSync(dst, { throwIfNoEntry: false })
+      if (dstStat && !dstStat.isFile()) {
+        throw new Error(`无法覆写非文件路径：${rel}`)
+      }
       plan.set(pathCompareKey(dst), { rel, src, dst })
     } catch (err) {
       errors.push(err)
@@ -578,21 +632,26 @@ export function softDeleteRawFile(
     trashDir = path.join(trashBase, id)
   }
   const payloadPath = path.join(trashDir, 'payload.md')
+  const attachmentTrashPath = path.join(trashDir, 'attachment.bin')
   fs.mkdirSync(trashDir, { recursive: true })
   moveFileSafe(abs, payloadPath)
 
   let archivedAttachmentRel: string | undefined
   let archivedAttachmentSize: number | undefined
+  let movedAttachFrom: string | undefined
   if (opts?.attachmentRelPath) {
     try {
       const attachAbs = assertRawAttachmentPath(realRoot, opts.attachmentRelPath)
       if (fs.existsSync(attachAbs) && fs.statSync(attachAbs).isFile()) {
-        archivedAttachmentSize = fs.statSync(attachAbs).size
-        archivedAttachmentRel = normalizeRelPath(path.relative(realRoot, attachAbs))
-        moveFileSafe(attachAbs, path.join(trashDir, 'attachment.bin'))
+        const attachSize = fs.statSync(attachAbs).size
+        const attachRel = normalizeRelPath(path.relative(realRoot, attachAbs))
+        moveFileSafe(attachAbs, attachmentTrashPath)
+        archivedAttachmentSize = attachSize
+        archivedAttachmentRel = attachRel
+        movedAttachFrom = attachAbs
       }
     } catch {
-      // ignore invalid attachment path during soft delete
+      // ignore invalid or locked attachment during soft delete without recording false metadata
     }
   }
 
@@ -603,7 +662,22 @@ export function softDeleteRawFile(
     size: stat.size,
     ...(archivedAttachmentRel ? { attachmentRelPath: archivedAttachmentRel, attachmentSize: archivedAttachmentSize } : {})
   }
-  writeFileAtomic(path.join(trashDir, 'meta.json'), JSON.stringify(item, null, 2))
+  try {
+    writeFileAtomic(path.join(trashDir, 'meta.json'), JSON.stringify(item, null, 2))
+  } catch (err) {
+    try {
+      if (movedAttachFrom && fs.existsSync(attachmentTrashPath)) {
+        moveFileSafe(attachmentTrashPath, movedAttachFrom)
+      }
+      if (fs.existsSync(payloadPath)) {
+        moveFileSafe(payloadPath, abs)
+      }
+      fs.rmSync(trashDir, { recursive: true, force: true })
+    } catch {
+      // best-effort rollback
+    }
+    throw err
+  }
   return item
 }
 

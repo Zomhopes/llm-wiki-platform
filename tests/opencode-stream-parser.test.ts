@@ -343,4 +343,25 @@ it('retains proposal text with a trailing comma after a string and shows malform
   const malformed = '<!-- opencode-proposal:\n{"summary": invalid}\n-->'
   expect(parseProposalReport(malformed)).toMatchObject({ source: 'fallback' })
   expect(parseProposalReport(malformed).cleanMarkdown).toContain(malformed)
+  expect(extractReportSummary(malformed)).toBe('')
+})
+
+it('uses localized JSON placeholders in wrapReportPrompt and ignores non-md/SKIP_DIRS symlinks in backup baseline', () => {
+  const zhPrompt = wrapReportPrompt('检查冲突', { language: 'zh-CN' })
+  expect(zhPrompt).toContain('一句话总览')
+  const enPrompt = wrapReportPrompt('Check conflicts', { language: 'en' })
+  expect(enPrompt).toContain('Brief overview')
+
+  if (process.platform !== 'win32') {
+    const vault = makeTempDir()
+    const outside = makeTempDir()
+    fs.mkdirSync(path.join(vault, 'wiki/assets'), { recursive: true })
+    fs.mkdirSync(path.join(vault, 'scripts'), { recursive: true })
+    fs.writeFileSync(path.join(vault, 'wiki/page.md'), '# Page')
+    fs.writeFileSync(path.join(outside, 'diagram.png'), 'png')
+    fs.symlinkSync(path.join(outside, 'diagram.png'), path.join(vault, 'wiki/assets/diagram.png'))
+    fs.symlinkSync(outside, path.join(vault, 'scripts/node_modules'))
+    const baseline = captureMaintenanceBackupBaseline(vault)
+    expect(Array.from(baseline.keys())).toEqual(['wiki/page.md'])
+  }
 })

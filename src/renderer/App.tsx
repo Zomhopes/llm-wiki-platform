@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { buildExecutePrompt, wrapReportPrompt } from '@shared/opencode-proposal'
-import { DEFAULT_LANGUAGE, translate, type AppLanguage, type TranslateParams, type TranslationKey } from '@shared/i18n'
+import { DEFAULT_LANGUAGE, getBuiltinTaskMeta, translate, type AppLanguage, type TranslateParams, type TranslationKey } from '@shared/i18n'
 import type {
   AppSettings,
   ExternalFileChangeEvent,
@@ -452,10 +452,14 @@ export default function App() {
         if (epoch !== vaultEpochRef.current) return
         const tpl = tpls.find((t) => t.id === templateId)
         if (!tpl) return
-        const reportPrompt = tpl.builtin !== false ? tpl.prompt : wrapReportPrompt(tpl.prompt)
+        const lang = settings?.language ?? DEFAULT_LANGUAGE
+        const reportPrompt = tpl.builtin !== false ? tpl.prompt : wrapReportPrompt(tpl.prompt, { language: lang })
+        const displayTitle = tpl.builtin !== false
+          ? (getBuiltinTaskMeta(lang, tpl.id)?.name ?? tpl.name)
+          : tpl.name
         await handleDispatchOpenCode({
           templateId: tpl.id,
-          title: tpl.name,
+          title: displayTitle,
           prompt: reportPrompt,
           phase: 'report'
         })
@@ -463,7 +467,7 @@ export default function App() {
         showToast(e instanceof Error ? e.message : String(e))
       }
     },
-    [handleDispatchOpenCode, showToast]
+    [handleDispatchOpenCode, settings?.language, showToast]
   )
 
   const handleExecuteProposal = useCallback(
@@ -805,6 +809,7 @@ export default function App() {
               settings={settings}
               openCodeStatus={openCodeStatus}
               initialSection={settingsSection}
+              onSectionChange={setSettingsSection}
               onUpdateSettings={async (patch, silent) => {
                 const st = await updatePreferences(patch)
                 if (patch.language !== undefined && st.activeWorkspaceId) {
@@ -833,6 +838,14 @@ export default function App() {
                 showToast(t('app.toast.wsRenamed'))
               }}
               onRemoveWorkspace={async (id) => {
+                if (id !== settings.activeWorkspaceId) {
+                  const epoch = vaultEpochRef.current
+                  const next = await window.api.removeWorkspace(id)
+                  if (epoch !== vaultEpochRef.current) return
+                  setSettings(next)
+                  showToast(tRef.current('app.toast.wsRemoved'))
+                  return
+                }
                 if (await changeWorkspace(() => window.api.removeWorkspace(id), (next) => next)) {
                   showToast(tRef.current('app.toast.wsRemoved'))
                 }
@@ -894,10 +907,13 @@ export default function App() {
               openEditorWithDirtyGuard(relPath)
             }}
             onArchive={async (relPath) => {
+              const epoch = vaultEpochRef.current
               const seq = drawerSeqRef.current
               const updated = await window.api.archivePage(relPath)
-              if (seq !== drawerSeqRef.current) return
-              setDrawerPage(updated)
+              if (seq === drawerSeqRef.current) {
+                setDrawerPage(updated)
+              }
+              if (epoch !== vaultEpochRef.current) return
               await refreshVaultData()
               showToast(t('app.toast.markedArchived', { name: updated.name }))
             }}

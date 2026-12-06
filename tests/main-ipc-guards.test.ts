@@ -6,6 +6,7 @@ import {
   clampBoundsToVisibleDisplay,
   getExternalEditorTarget,
   isAllowedAppNavigation,
+  isSafeExternalOpenPath,
   resolveWikiAsset
 } from '../src/main/services/main-ipc-guards'
 import { assertInsideVault, resolveRealOrLexical } from '../src/main/services/safety'
@@ -69,4 +70,26 @@ it('clamps a restored window on a smaller secondary display and chooses platform
     .toEqual({ file: 'cursor', args: [file] })
   expect(getExternalEditorTarget('typora', 'linux', file).command)
     .toEqual({ file: 'typora', args: [file] })
+})
+
+it('preserves UNC hostnames in editor URIs, normalizes NFD asset names, and restricts fallback open extensions', () => {
+  const uncTarget = getExternalEditorTarget('vscode', 'win32', '\\\\fileserver\\share\\vault\\note.md')
+  expect(uncTarget.uri).toContain('vscode://file')
+  expect(uncTarget.uri).toContain('fileserver')
+
+  expect(isSafeExternalOpenPath('/vault/wiki/note.md')).toBe(true)
+  expect(isSafeExternalOpenPath('/vault/scripts/run.bat')).toBe(false)
+  expect(isSafeExternalOpenPath('/vault/scripts/run.command')).toBe(false)
+  expect(isSafeExternalOpenPath('/vault/scripts/tool.exe')).toBe(false)
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'llmwiki-nfd-'))
+  fixtures.push(root)
+  const rawDir = path.join(root, 'raw/notes')
+  fs.mkdirSync(rawDir, { recursive: true })
+  const nfdName = 'cafe\u0301.png'
+  const nfcName = 'caf\u00e9.png'
+  const asset = path.join(rawDir, nfdName)
+  fs.writeFileSync(asset, '')
+  expect(resolveWikiAsset(root, 'wiki-asset://vault/' + encodeURIComponent(nfcName), []))
+    .toBe(resolveRealOrLexical(asset))
 })
