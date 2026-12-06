@@ -1,6 +1,6 @@
 {
   "name": "llm-wiki-platform",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "description": "Local-first cross-platform desktop workbench for maintaining and orchestrating LLM Wikis & Obsidian Vaults",
   "author": "Zomhopes",
   "license": "MIT",

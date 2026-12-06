@@ -2,6 +2,16 @@
 
 > For detailed Chinese release notes, see [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md).
 
+## [1.0.16] - 2026-12-06
+
+### Fixed
+
+- OpenCode rollback tracks existing files independently of diff display limits and preserves the contents and permissions of changed maintenance files, including scripts. Snapshot and trash errors remain visible, and a same-name attachment conflict leaves the trash entry available for recovery.
+- Queued writes stay bound to their original workspace. OpenCode reserves the write lock before execution and finishes stopping child processes before releasing it. Model detection rejects non-JSON responses and task history can be cleared per workspace.
+- Raw uploads assign unique names, document conversion limits decompression, and XLSX import follows workbook sheet relationships. Web ingestion uses isolated browser sessions and checked public addresses for connections and redirects.
+- The editor preserves frontmatter, code samples, image links and edits made during a save. Vault switches discard stale responses, action buttons guard against duplicate submissions, and English shortcuts generate English proposals.
+- The packaged interface applies a content security policy, OpenCode updates accept official release URLs, and Windows file replacement and external editor launches handle platform differences.
+
 ## [1.0.15] - 2026-12-05
 
 ### Fixed

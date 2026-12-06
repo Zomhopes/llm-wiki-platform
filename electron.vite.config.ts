@@ -42,7 +42,33 @@ export default defineConfig({
         '@shared': resolve('src/shared')
       }
     },
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'renderer-content-security-policy',
+        apply: 'build',
+        transformIndexHtml: () => [{
+          tag: 'meta',
+          attrs: {
+            'http-equiv': 'Content-Security-Policy',
+            content: [
+              "default-src 'self'",
+              "script-src 'self'",
+              "style-src 'self' 'unsafe-inline'",
+              "img-src 'self' wiki-asset: https: http: data: blob:",
+              "font-src 'self' data:",
+              "worker-src 'self' blob:",
+              "object-src 'none'",
+              "frame-src 'none'",
+              "base-uri 'none'",
+              "form-action 'none'"
+            ].join('; ')
+          },
+          injectTo: 'head-prepend'
+        }]
+      }
+    ],
     build: {
       rollupOptions: {
         input: {

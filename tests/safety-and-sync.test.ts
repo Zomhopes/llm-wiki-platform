@@ -1,11 +1,15 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   assertMaintenanceWritable,
   assertRawMarkdownPath,
+  createSnapshot,
+  listSnapshots,
   prependLogEntry,
+  softDeleteRawFile,
+  restoreTrashItem,
   restoreSnapshot
 } from '../src/main/services/safety'
 import {
@@ -63,6 +67,26 @@ describe('safety & L1 raw sync', () => {
     expect(() => assertMaintenanceWritable(workspace.path, 'raw/note.md')).toThrow(/raw\//)
     expect(() => assertMaintenanceWritable(workspace.path, '../outside.md')).toThrow(/越出/)
     expect(() => assertRawMarkdownPath(workspace.path, 'raw/screenshot.png')).toThrow(/\.md/)
+  })
+
+  it('keeps both trash payloads when the attachment restore destination is occupied', () => {
+    const root = makeTempDir()
+    const state = path.join(root, 'state')
+    const vault = path.join(root, 'vault')
+    const raw = 'raw/example.md'
+    const attachment = 'raw/_attachments/example.txt'
+    fs.mkdirSync(path.join(vault, 'raw/_attachments'), { recursive: true })
+    fs.writeFileSync(path.join(vault, raw), 'article')
+    fs.writeFileSync(path.join(vault, attachment), 'original attachment')
+    const item = softDeleteRawFile(state, 'vault', vault, raw, undefined, { attachmentRelPath: attachment })
+    fs.writeFileSync(path.join(vault, attachment), 'replacement attachment')
+
+    expect(() => restoreTrashItem(state, 'vault', vault, item.id)).toThrow(/同名/)
+    expect(fs.existsSync(path.join(vault, raw))).toBe(false)
+    expect(fs.readFileSync(path.join(vault, attachment), 'utf8')).toBe('replacement attachment')
+    fs.unlinkSync(path.join(vault, attachment))
+    restoreTrashItem(state, 'vault', vault, item.id)
+    expect(fs.readFileSync(path.join(vault, attachment), 'utf8')).toBe('original attachment')
   })
 
   it('inserts log.md entries in strict reverse-chronological order after header divider', () => {
@@ -404,4 +428,46 @@ describe('safety & L1 raw sync', () => {
     const healthAfterBrandNew = runWikiHealthCheck(workspace.path)
     expect(healthAfterBrandNew.orphans.some((o) => o.relPath === 'wiki/sources/全新主题笔记.md')).toBe(false)
   })
+})
+
+it('aborts and removes a snapshot when the original file cannot be copied', () => {
+  const root = makeTempDir()
+  const state = path.join(root, 'state')
+  const page = path.join(root, 'index.md')
+  fs.writeFileSync(page, 'original')
+  const copy = vi.spyOn(fs, 'copyFileSync').mockImplementationOnce(() => { throw new Error('copy failed') })
+  try {
+    expect(() => createSnapshot(state, 'vault', root, ['index.md'], 'test')).toThrow('copy failed')
+    expect(fs.readdirSync(path.join(state, 'backups/vault'))).toEqual([])
+  } finally {
+    copy.mockRestore()
+  }
+})
+
+it('does not mark a snapshot rolled back when its backup file is missing', () => {
+  const root = makeTempDir()
+  const state = path.join(root, 'state')
+  const page = path.join(root, 'index.md')
+  fs.writeFileSync(page, 'original')
+  const snapshot = createSnapshot(state, 'vault', root, ['index.md'], 'test')
+  fs.unlinkSync(path.join(state, 'backups/vault', snapshot.id, 'files/index.md'))
+  fs.writeFileSync(page, 'current')
+  expect(() => restoreSnapshot(state, 'vault', root, snapshot.id)).toThrow()
+  expect(listSnapshots(state, 'vault')[0].status).toBe('pending')
+  expect(fs.readFileSync(page, 'utf8')).toBe('current')
+})
+
+it('rolls back a first sync triggered by a modified Raw note and removes newly created root files', async () => {
+  const root = makeTempDir()
+  const state = path.join(root, 'state')
+  fs.mkdirSync(path.join(root, 'raw'))
+  fs.writeFileSync(path.join(root, 'raw/example.md'), '# Example\n\nA new note')
+  const result = await executeL1SyncBatch(state, 'vault', root, [
+    { rawRelPath: 'raw/example.md', kind: 'modified', detectedAt: new Date().toISOString() }
+  ])
+  expect(result.createdSources).toHaveLength(1)
+  expect(result.snapshotId).toBeDefined()
+  const rollback = restoreSnapshot(state, 'vault', root, result.snapshotId!)
+  expect(rollback.removed).toEqual(expect.arrayContaining(['index.md', 'log.md', ...result.createdSources]))
+  expect(fs.readFileSync(path.join(root, 'raw/example.md'), 'utf8')).toContain('A new note')
 })

@@ -38,6 +38,7 @@ import {
   getGitStatus,
   normalizeRelPath,
   prependLogEntry,
+  recordSnapshotCreatedFiles,
   resolveRealOrLexical,
   writeFileAtomic
 } from './safety'
@@ -199,7 +200,7 @@ export function readWikiPage(vaultRoot: string, relPath: string): WikiPageDetail
   const selfKey = normKey(name)
 
   // Outbound links
-  const outboundNames = Array.from(new Set(extractWikiLinks(body)))
+  const outboundNames = Array.from(new Set(extractWikiLinks(rawContent)))
   const outboundLinks = outboundNames.map((target) => {
     const found = resolveOne(target)
     return {
@@ -280,6 +281,7 @@ export function saveWikiPage(
   }
 
   writeFileAtomic(abs, finalContent)
+  if (snap.files.length === 0) recordSnapshotCreatedFiles(stateDir, vaultId, snap.id, [cleanRel])
   commitSnapshot(stateDir, vaultId, snap.id)
   return readWikiPage(vaultRoot, cleanRel)
 }
@@ -309,6 +311,9 @@ export function archiveWikiPage(
     [`为 \`${cleanRel}\` 标记 \`archived: true\`（保留历史记录不删除）`, '未修改 `raw/` 任何文件'],
     1
   )
+  if (!snap.files.some((file) => file.toLowerCase() === 'log.md')) {
+    recordSnapshotCreatedFiles(stateDir, vaultId, snap.id, ['log.md'])
+  }
   commitSnapshot(stateDir, vaultId, snap.id)
   return readWikiPage(vaultRoot, cleanRel)
 }
@@ -414,7 +419,7 @@ export function runBrokenLinkDetector(vaultRoot: string): BrokenLinkReport {
   return { checked, maintainedBroken, exemptBroken }
 }
 
-function parseIndexCatalog(indexText: string): {
+function parseIndexCatalog(indexText: string, resolvePage: (target: string) => WikiPageSummary | null): {
   counts: Map<string, number>
   declaredTotal: number | null
   sections: Map<string, string[]>
@@ -448,8 +453,9 @@ function parseIndexCatalog(indexText: string): {
     }
     const m = /^- \[\[([^\]|]+)(?:\|([^\]]+))?\]\]/.exec(line)
     if (m) {
-      const rawTarget = m[1].split('#')[0].trim()
-      const k = normKey(m[2] ? m[2].trim() : stripMdExt(path.posix.basename(rawTarget.replace(/\\/g, '/'))))
+      const target = m[1].trim().replace(/\\/g, '/')
+      const page = resolvePage(target)
+      const k = normKey(page?.name ?? m[2]?.trim() ?? stripMdExt(path.posix.basename(target)))
       counts.set(k, (counts.get(k) ?? 0) + 1)
       const list = sections.get(curSection) ?? []
       list.push(k)
@@ -524,7 +530,7 @@ export function runWikiHealthCheck(
     }
 
     const targets = new Set<string>()
-    for (const rawLink of extractWikiLinks(body)) {
+    for (const rawLink of extractWikiLinks(raw)) {
       const hits = resolveAll(rawLink)
       if (hits.length > 0) {
         for (const hit of hits) {
@@ -545,7 +551,7 @@ export function runWikiHealthCheck(
   const indexPath = path.join(vaultRoot, 'index.md')
   if (fs.existsSync(indexPath)) {
     const idxText = fs.readFileSync(indexPath, 'utf-8')
-    const { counts, declaredTotal } = parseIndexCatalog(idxText)
+    const { counts, declaredTotal } = parseIndexCatalog(idxText, buildLinkResolver(vaultRoot, pages).resolveOne)
     const expectedNonFoldedCounts = new Map<string, number>()
     for (const p of pages) {
       if (!p.folded) {
@@ -895,7 +901,7 @@ export function searchVaultBM25(vaultRoot: string, query: string, limit = 20): S
     }
     const raw = fs.readFileSync(abs, 'utf-8')
     const { frontmatter, body } = parseMarkdownDoc(raw)
-    const name = path.basename(abs, '.md')
+    const name = stripMdExt(path.basename(abs))
     const parts = rel.split('/')
     const metaText = [
       name,
@@ -1124,20 +1130,29 @@ export function appendManualLogEntry(
 
   const snap = createSnapshot(stateDir, vaultId, vaultRoot, ['log.md'], `手动记录日志：${cleanTitle}`)
   prependLogEntry(vaultRoot, cleanOpType, cleanTitle, cleanBullets, safeCount, dateStr)
+  if (snap.files.length === 0) recordSnapshotCreatedFiles(stateDir, vaultId, snap.id, ['log.md'])
   commitSnapshot(stateDir, vaultId, snap.id)
   return getLogDocument(vaultRoot)
 }
 
-export function extractIndexDescriptions(indexText: string): Map<string, string> {
+export function extractIndexDescriptions(
+  indexText: string,
+  resolvePage?: (target: string) => WikiPageSummary | null
+): Map<string, string> {
   const map = new Map<string, string>()
   const re = /^- \[\[([^\]|]+)(?:\|([^\]]+))?\]\](?:<small>.*?<\/small>)?\s*—\s*(.+)$/gm
   let m: RegExpExecArray | null
   while ((m = re.exec(indexText)) !== null) {
-    const targetRaw = m[1].split('#')[0].trim().replace(/\\/g, '/')
+    const targetRaw = m[1].trim().replace(/\\/g, '/')
+    const page = resolvePage?.(targetRaw)
     const targetKey = normKey(stripMdExt(targetRaw))
     const aliasKey = m[2] ? normKey(m[2].trim()) : normKey(stripMdExt(path.posix.basename(targetRaw)))
     const desc = m[3].trim()
     if (targetKey && !map.has(targetKey)) map.set(targetKey, desc)
+    if (page) {
+      const pageKey = normKey(stripMdExt(page.relPath))
+      if (!map.has(pageKey)) map.set(pageKey, desc)
+    }
     if (aliasKey && !map.has(aliasKey)) map.set(aliasKey, desc)
   }
   return map
@@ -1165,8 +1180,9 @@ export function previewIndexSync(vaultRoot: string): IndexSyncPreview {
   const indexPath = path.join(vaultRoot, 'index.md')
   const rawOld = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf-8') : ''
   const oldContent = rawOld.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-  const existingDesc = extractIndexDescriptions(oldContent)
   const pages = listWikiPages(vaultRoot)
+  const { resolveOne } = buildLinkResolver(vaultRoot, pages)
+  const existingDesc = extractIndexDescriptions(oldContent, resolveOne)
 
   const activeByCat: Record<string, WikiPageSummary[]> = {
     entities: [],
@@ -1368,7 +1384,7 @@ ${fmtList(archived)}
 `
 
   // Check structural sync ignoring date-only header difference first
-  const { counts, declaredTotal, sections } = parseIndexCatalog(oldContent)
+  const { counts, declaredTotal, sections } = parseIndexCatalog(oldContent, resolveOne)
   const expectedSections: Record<string, string[]> = {
     entities: activeByCat.entities.map((p) => normKey(p.name)),
     concepts: activeByCat.concepts.map((p) => normKey(p.name)),
@@ -1437,29 +1453,37 @@ export function applyIndexSync(
   stateDir: string,
   vaultId: string,
   vaultRoot: string,
-  ignoredRawDirs?: string[]
+  ignoredRawDirs?: string[],
+  language: AppLanguage = 'zh-CN'
 ): { preview: IndexSyncPreview; health: HealthReport } {
   const preview = previewIndexSync(vaultRoot)
   if (preview.inSync) {
-    return { preview, health: runWikiHealthCheck(vaultRoot, ignoredRawDirs) }
+    return { preview, health: runWikiHealthCheck(vaultRoot, ignoredRawDirs, language) }
   }
   const indexAbs = assertMaintenanceWritable(vaultRoot, 'index.md')
   const snap = createSnapshot(stateDir, vaultId, vaultRoot, ['index.md', 'log.md'], '同步 index.md')
-  writeFileAtomic(indexAbs, preview.proposedContent)
-  prependLogEntry(
-    vaultRoot,
-    'update',
-    `同步 index.md（总计 ${preview.currentStats.total} 页）`,
-    [
-      `同步 index.md 目录区与统计表（活跃 ${preview.currentStats.active} + 归档 ${preview.currentStats.archived}）`,
-      '未修改 `raw/` 任何文件'
-    ],
-    1
-  )
+  const newFiles: string[] = []
+  try {
+    writeFileAtomic(indexAbs, preview.proposedContent)
+    if (!snap.files.some((file) => file.toLowerCase() === 'index.md')) newFiles.push('index.md')
+    prependLogEntry(
+      vaultRoot,
+      'update',
+      `同步 index.md（总计 ${preview.currentStats.total} 页）`,
+      [
+        `同步 index.md 目录区与统计表（活跃 ${preview.currentStats.active} + 归档 ${preview.currentStats.archived}）`,
+        '未修改 `raw/` 任何文件'
+      ],
+      1
+    )
+    if (!snap.files.some((file) => file.toLowerCase() === 'log.md')) newFiles.push('log.md')
+  } finally {
+    recordSnapshotCreatedFiles(stateDir, vaultId, snap.id, newFiles)
+  }
   commitSnapshot(stateDir, vaultId, snap.id)
   return {
     preview: previewIndexSync(vaultRoot),
-    health: runWikiHealthCheck(vaultRoot, ignoredRawDirs)
+    health: runWikiHealthCheck(vaultRoot, ignoredRawDirs, language)
   }
 }
 

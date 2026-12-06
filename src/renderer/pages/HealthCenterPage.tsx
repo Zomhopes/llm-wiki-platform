@@ -25,7 +25,7 @@ export const HealthCenterPage: React.FC<HealthCenterPageProps> = ({
   onDispatchOpenCodePrompt,
   onRunOpenCodeTemplate
 }) => {
-  const { t, formatTime } = useI18n()
+  const { t, language, formatTime } = useI18n()
   const [tab, setTab] = useState<HealthTabId>('broken')
 
   if (!health) {
@@ -53,14 +53,15 @@ export const HealthCenterPage: React.FC<HealthCenterPageProps> = ({
 
   const dispatchFixAll = () => {
     const summary = [
-      ...health.brokenLinks.maintainedBroken.map((b) => `- 断链: ${b.file} -> [[${b.target}]]`),
-      ...health.issues.map((i) => `- 结构: ${i.relPath} (${i.message})`),
-      ...health.orphans.map((o) => `- 孤儿: ${o.relPath}`)
+      ...health.brokenLinks.maintainedBroken.map((b) => `- ${t('prompts.brokenLink', { path: b.file, target: b.target })}`),
+      ...health.issues.map((i) => `- ${t('prompts.structuralIssue', { path: i.relPath, message: i.message })}`),
+      ...health.orphans.map((o) => `- ${t('prompts.orphan', { path: o.relPath })}`)
     ].slice(0, 25)
     onDispatchOpenCodePrompt(
       t('health.fixAllTitle'),
       wrapReportPrompt(
-        `排查以下由本地体检发现的异常，给出精简修复方案（修复时需同步更新 index.md 并倒序记录 log.md）：\n\n${summary.join('\n')}`
+        t('prompts.healthSummary', { issues: summary.join('\n') }),
+        { language }
       )
     )
   }
@@ -249,7 +250,8 @@ export const HealthCenterPage: React.FC<HealthCenterPageProps> = ({
                             onDispatchOpenCodePrompt(
                               t('health.mergeEvalTitle', { nameA: c.pageA.name, nameB: c.pageB.name }),
                               wrapReportPrompt(
-                                `对比 ${c.pageA.relPath} 与 ${c.pageB.relPath} 是否适合合并为一页，给出精简合并方案供确认。`
+                                t('prompts.mergeCandidates', { first: c.pageA.relPath, second: c.pageB.relPath }),
+                                { language }
                               )
                             )
                           }

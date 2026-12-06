@@ -1,6 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import net from 'node:net'
+import http from 'node:http'
+import https from 'node:https'
+import { Readable } from 'node:stream'
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import dns from 'node:dns/promises'
 import { parseHTML } from 'linkedom'
 import Defuddle from 'defuddle'
@@ -96,10 +100,15 @@ export function resolveUniqueRawMarkdownRel(
     abs = assertRawMarkdownPath(realRoot, candidateRel, ignoredRawDirs)
     suffix++
   }
+  if (fs.existsSync(abs)) throw new Error('Unable to allocate a unique Markdown filename')
   return normalizeRelPath(path.relative(realRoot, abs))
 }
 
-export function archiveRawAttachment(vaultRoot: string, sourceFilePath: string): string {
+export function archiveRawAttachment(
+  vaultRoot: string,
+  sourceFilePath: string,
+  language: AppLanguage = 'zh-CN'
+): string {
   const realRoot = resolveRealOrLexical(vaultRoot)
   if (!fs.existsSync(sourceFilePath) || !fs.statSync(sourceFilePath).isFile()) {
     throw new Error(`源文件不存在：${path.basename(sourceFilePath)}`)
@@ -116,6 +125,10 @@ export function archiveRawAttachment(vaultRoot: string, sourceFilePath: string):
     candidateRel = `raw/_attachments/${baseNoExt}-${suffix}${ext}`
     dstAbs = assertRawAttachmentPath(realRoot, candidateRel)
     suffix++
+  }
+  if (fs.existsSync(dstAbs)) throw new Error(translate(language, 'main.err.rawFileExists', { relPath: candidateRel }))
+  if (fs.statSync(sourceFilePath).size > MAX_LOCAL_FILE_BYTES) {
+    throw new Error(translate(language, 'main.err.ingestFileTooLarge', { name: path.basename(sourceFilePath) }))
   }
   const buf = fs.readFileSync(sourceFilePath)
   writeFileAtomic(dstAbs, buf)
@@ -136,28 +149,40 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
   return false
 }
 
-export function isPrivateOrReservedIp(ip: string): boolean {
-  const trimmed = ip.trim().toLowerCase()
-  const v = net.isIP(trimmed)
-  if (v === 4) return isPrivateOrReservedIpv4(trimmed)
-  if (v === 6) {
-    if (trimmed === '::' || trimmed === '::1') return true
-    if (trimmed.startsWith('fc') || trimmed.startsWith('fd')) return true // ULA fc00::/7
-    if (/^fe[89ab]/.test(trimmed)) return true // Link-local fe80::/10
-    if (trimmed.startsWith('ff')) return true // Multicast
-    const mapped = trimmed.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-    if (mapped) return isPrivateOrReservedIpv4(mapped[1])
-    return false
-  }
-  return true
+function expandIpv6ToGroups(ip: string): number[] {
+  const unscoped = ip.split('%')[0]
+  const expandedIpv4 = unscoped.replace(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/, (_, a, b, c, d) =>
+    `${(Number(a) * 256 + Number(b)).toString(16)}:${(Number(c) * 256 + Number(d)).toString(16)}`
+  )
+  const [left, right] = expandedIpv4.split('::')
+  const groups = (part: string) => part ? part.split(':').map((value) => parseInt(value, 16)) : []
+  const head = groups(left)
+  if (right === undefined) return head
+  const tail = groups(right)
+  return [...head, ...Array<number>(8 - head.length - tail.length).fill(0), ...tail]
 }
 
-export async function assertSafePublicUrl(
-  rawUrl: string,
-  language: AppLanguage = 'zh-CN',
-  lookupImpl: (hostname: string) => Promise<{ address: string }[]> = (h) =>
-    dns.lookup(h, { all: true, verbatim: true })
-): Promise<URL> {
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const trimmed = ip.trim().toLowerCase()
+  const family = net.isIP(trimmed)
+  if (family === 4) return isPrivateOrReservedIpv4(trimmed)
+  if (family !== 6) return true
+  const values = expandIpv6ToGroups(trimmed)
+  if (values.length !== 8) return true
+  const [first, second, third, fourth, fifth, sixth, seventh, eighth] = values
+  if (first === 0 && second === 0 && third === 0 && fourth === 0 && fifth === 0 && sixth === 0xffff) {
+    return isPrivateOrReservedIpv4([seventh >> 8, seventh & 255, eighth >> 8, eighth & 255].join('.'))
+  }
+  // Ordinary public IPv6 addresses use global unicast space. Reject transitional and documentation ranges.
+  return (first & 0xe000) !== 0x2000 || first === 0x2002 ||
+    (first === 0x2001 && (second < 0x0200 || second === 0x0db8))
+}
+
+function publicUrlHost(parsed: URL): string {
+  return parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+}
+
+export function parsePublicHttpUrl(rawUrl: string, language: AppLanguage = 'zh-CN'): URL {
   let parsed: URL
   try {
     parsed = new URL(rawUrl.trim())
@@ -167,22 +192,24 @@ export async function assertSafePublicUrl(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(translate(language, 'main.err.ingestInvalidProtocol'))
   }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (
-    !host ||
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
+  const host = publicUrlHost(parsed)
+  if (!host || parsed.username || parsed.password || host === 'localhost' ||
+    host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') ||
+    (net.isIP(host) !== 0 && isPrivateOrReservedIp(host))) {
     throw new Error(translate(language, 'main.err.ingestBlockedHost'))
   }
-  if (net.isIP(host) !== 0) {
-    if (isPrivateOrReservedIp(host)) {
-      throw new Error(translate(language, 'main.err.ingestBlockedHost'))
-    }
-    return parsed
-  }
+  return parsed
+}
+
+export async function assertSafePublicUrl(
+  rawUrl: string,
+  language: AppLanguage = 'zh-CN',
+  lookupImpl: (hostname: string) => Promise<{ address: string }[]> = (h) =>
+    dns.lookup(h, { all: true, verbatim: true })
+): Promise<URL> {
+  const parsed = parsePublicHttpUrl(rawUrl, language)
+  const host = publicUrlHost(parsed)
+  if (net.isIP(host) !== 0) return parsed
   let records: { address: string }[]
   try {
     records = await lookupImpl(host)
@@ -193,6 +220,73 @@ export async function assertSafePublicUrl(
     throw new Error(translate(language, 'main.err.ingestBlockedHost'))
   }
   return parsed
+}
+
+export function fetchPublicHttpResponse(
+  rawUrl: string,
+  init: RequestInit,
+  language: AppLanguage
+): Promise<Response> {
+  const url = parsePublicHttpUrl(rawUrl, language)
+  const transport = url.protocol === 'https:' ? https : http
+  return new Promise((resolve, reject) => {
+    const requestHeaders = new Headers(init.headers)
+    requestHeaders.set('Accept-Encoding', 'identity')
+    const request = transport.get(url, {
+      agent: false,
+      method: init.method ?? 'GET',
+      headers: Object.fromEntries(requestHeaders),
+      signal: init.signal ?? undefined,
+      lookup: (host, options, callback) => {
+        // Use the same checked addresses for the socket connection, without a second DNS lookup.
+        void dns.lookup(host, { all: true, verbatim: true }).then((records) => {
+          if (!records.length || records.some((record) => isPrivateOrReservedIp(record.address))) {
+            callback(new Error(translate(language, 'main.err.ingestBlockedHost')), '')
+            return
+          }
+          const usable = records.filter((record) => !options.family || record.family === options.family)
+          const first = usable[0]
+          if (!first) {
+            callback(new Error(translate(language, 'main.err.ingestDnsFailed', { host })), '')
+            return
+          }
+          if (options.all) callback(null, usable)
+          else callback(null, first.address, first.family)
+        }, (err) => callback(err, ''))
+      }
+    }, (incoming) => {
+      const status = incoming.statusCode ?? 502
+      const headers = new Headers()
+      for (const [name, value] of Object.entries(incoming.headers)) {
+        if (value === undefined || name === 'connection' || name === 'transfer-encoding') continue
+        for (const part of Array.isArray(value) ? value : [value]) headers.append(name, part)
+      }
+
+      try {
+        if (init.method === 'HEAD' || status === 204 || status === 205 || status === 304) {
+          incoming.resume()
+          resolve(new Response(null, { status, headers }))
+          return
+        }
+        let body: Readable = incoming
+        const encoding = headers.get('content-encoding')?.toLowerCase()
+        const decoder = encoding === 'gzip' ? createGunzip() :
+          encoding === 'br' ? createBrotliDecompress() : encoding === 'deflate' ? createInflate() : null
+        if (decoder) {
+          headers.delete('content-encoding')
+          headers.delete('content-length')
+          incoming.on('error', (err) => decoder.destroy(err))
+          decoder.on('close', () => incoming.destroy())
+          body = incoming.pipe(decoder)
+        }
+        resolve(new Response(Readable.toWeb(body) as ReadableStream<Uint8Array>, { status, headers }))
+      } catch (err) {
+        incoming.destroy()
+        reject(err)
+      }
+    })
+    request.once('error', reject)
+  })
 }
 
 function createTurndown(): TurndownService {
@@ -319,34 +413,35 @@ async function extractHtmlWithDefuddle(
   }
 }
 
-async function readResponseTextWithLimit(res: Response, maxBytes: number, language: AppLanguage): Promise<string> {
-  const lenHeader = Number(res.headers.get('content-length') ?? 0)
-  if (lenHeader > maxBytes) {
-    throw new Error(translate(language, 'main.err.ingestResponseTooLarge'))
-  }
-  if (!res.body) {
-    const text = await res.text()
-    if (Buffer.byteLength(text, 'utf-8') > maxBytes) {
-      throw new Error(translate(language, 'main.err.ingestResponseTooLarge'))
-    }
-    return text
-  }
-  const reader = res.body.getReader()
-  const chunks: Uint8Array[] = []
+async function readResponseTextWithLimit(
+  res: Response, maxBytes: number, language: AppLanguage, signal: AbortSignal
+): Promise<string> {
+  const tooLarge = () => new Error(translate(language, 'main.err.ingestResponseTooLarge'))
+  if (Number(res.headers.get('content-length')) > maxBytes) throw tooLarge()
+  const reader = res.body?.getReader()
+  if (!reader) return ''
+  const onAbort = () => { void reader.cancel(signal.reason).catch(() => {}) }
+  signal.addEventListener('abort', onAbort, { once: true })
+  const decoder = new TextDecoder()
   let total = 0
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
+  let text = ''
+  try {
+    signal.throwIfAborted()
+    for (;;) {
+      const { done, value } = await reader.read()
+      signal.throwIfAborted()
+      if (done) return text + decoder.decode()
       total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
-        throw new Error(translate(language, 'main.err.ingestResponseTooLarge'))
-      }
-      chunks.push(value)
+      if (total > maxBytes) throw tooLarge()
+      text += decoder.decode(value, { stream: true })
     }
+  } catch (err) {
+    void reader.cancel(err).catch(() => {})
+    throw err
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    reader.releaseLock()
   }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf-8')
 }
 
 export interface FetchWebIngestOptions {
@@ -361,63 +456,61 @@ export async function fetchWebUrlToMarkdown(
   opts: FetchWebIngestOptions = {}
 ): Promise<RawIngestPreviewResult> {
   const language = opts.language ?? 'zh-CN'
-  const fetchFn = opts.fetchImpl ?? globalThis.fetch
-  let currentUrl = await assertSafePublicUrl(rawUrl, language, opts.lookupImpl)
+  const fetchFn = opts.fetchImpl ?? ((url: string, init: RequestInit) => fetchPublicHttpResponse(url, init, language))
+  const validateUrl = async (url: string) => opts.fetchImpl
+    ? assertSafePublicUrl(url, language, opts.lookupImpl)
+    : parsePublicHttpUrl(url, language)
+  let currentUrl = await validateUrl(rawUrl)
   let html = ''
   let finalUrl = currentUrl.toString()
 
   for (let hop = 0; hop <= MAX_WEB_REDIRECTS; hop++) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), WEB_FETCH_TIMEOUT_MS)
-    let res: Response
+    let res: Response | undefined
     try {
-      res = await fetchFn(currentUrl.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': BROWSER_USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
-          'Accept-Language': language === 'zh-CN' ? 'zh-CN,zh;q=0.9,en;q=0.8' : 'en-US,en;q=0.9'
-        }
-      })
-    } catch (err: unknown) {
-      clearTimeout(timer)
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error(translate(language, 'main.err.ingestFetchTimeout'))
-      }
-      throw new Error(
-        translate(language, 'main.err.ingestFetchFailed', {
-          detail: err instanceof Error ? err.message : String(err)
+      try {
+        res = await fetchFn(currentUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+            'Accept-Language': language === 'zh-CN' ? 'zh-CN,zh;q=0.9,en;q=0.8' : 'en-US,en;q=0.9'
+          }
         })
-      )
-    }
-    clearTimeout(timer)
-
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location')
-      if (!location) {
-        throw new Error(translate(language, 'main.err.ingestFetchHttp', { status: res.status }))
+      } catch (err) {
+        if (controller.signal.aborted) throw err
+        throw new Error(translate(language, 'main.err.ingestFetchFailed', {
+          detail: err instanceof Error ? err.message : String(err)
+        }))
       }
-      if (hop >= MAX_WEB_REDIRECTS) {
-        throw new Error(translate(language, 'main.err.ingestTooManyRedirects'))
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location')
+        if (!location) throw new Error(translate(language, 'main.err.ingestFetchHttp', { status: res.status }))
+        if (hop >= MAX_WEB_REDIRECTS) throw new Error(translate(language, 'main.err.ingestTooManyRedirects'))
+        void res.body?.cancel().catch(() => {})
+        currentUrl = await validateUrl(new URL(location, currentUrl).href)
+        finalUrl = currentUrl.href
+        continue
       }
-      const nextUrl = new URL(location, currentUrl).toString()
-      currentUrl = await assertSafePublicUrl(nextUrl, language, opts.lookupImpl)
-      finalUrl = currentUrl.toString()
-      continue
-    }
 
-    if (!res.ok) {
-      throw new Error(translate(language, 'main.err.ingestFetchHttp', { status: res.status }))
+      if (!res.ok) throw new Error(translate(language, 'main.err.ingestFetchHttp', { status: res.status }))
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+      if (contentType && !contentType.includes('html') && !contentType.includes('text/') && !contentType.includes('xml')) {
+        throw new Error(translate(language, 'main.err.ingestUnsupportedContentType', { type: contentType }))
+      }
+      html = await readResponseTextWithLimit(res, MAX_WEB_RESPONSE_BYTES, language, controller.signal)
+      break
+    } catch (err) {
+      if (controller.signal.aborted) throw new Error(translate(language, 'main.err.ingestFetchTimeout'))
+      throw err
+    } finally {
+      clearTimeout(timer)
+      if (res?.body && !res.bodyUsed) void res.body.cancel().catch(() => {})
     }
-
-    const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
-    if (contentType && !contentType.includes('html') && !contentType.includes('text/') && !contentType.includes('xml')) {
-      throw new Error(translate(language, 'main.err.ingestUnsupportedContentType', { type: contentType }))
-    }
-    html = await readResponseTextWithLimit(res, MAX_WEB_RESPONSE_BYTES, language)
-    break
   }
 
   const warnings: RawIngestWarning[] = []
@@ -486,7 +579,28 @@ function decodeXmlEntities(str: string): string {
     })
 }
 
-async function convertPptxBufferToMarkdown(buf: Buffer): Promise<string> {
+function createDocumentZipReader(language: AppLanguage) {
+  let uncompressedBytes = 0
+  return (entry: JSZip.JSZipObject): Promise<string> => new Promise((resolve, reject) => {
+    const decoder = new TextDecoder()
+    const stream = entry.nodeStream('nodebuffer')
+    let text = ''
+    stream.on('error', reject)
+    stream.on('end', () => resolve(text + decoder.decode()))
+    stream.on('data', (chunk: Buffer) => {
+      uncompressedBytes += chunk.length
+      if (uncompressedBytes > MAX_LOCAL_FILE_BYTES) {
+        stream.pause()
+        reject(new Error(translate(language, 'main.err.ingestExpandedFileTooLarge')))
+        return
+      }
+      text += decoder.decode(chunk, { stream: true })
+    })
+  })
+}
+
+async function convertPptxBufferToMarkdown(buf: Buffer, language: AppLanguage): Promise<string> {
+  const readEntry = createDocumentZipReader(language)
   const zip = await JSZip.loadAsync(buf)
   const slideEntries = Object.keys(zip.files)
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
@@ -498,7 +612,7 @@ async function convertPptxBufferToMarkdown(buf: Buffer): Promise<string> {
 
   const sections: string[] = []
   for (let i = 0; i < slideEntries.length; i++) {
-    const xml = await zip.files[slideEntries[i]].async('string')
+    const xml = await readEntry(zip.files[slideEntries[i]])
     const paragraphs: string[] = []
     const pRe = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g
     let pm: RegExpExecArray | null
@@ -528,12 +642,13 @@ function colRefToIndex(ref: string): number {
   return Math.max(0, idx - 1)
 }
 
-async function convertXlsxBufferToMarkdown(buf: Buffer): Promise<string> {
+async function convertXlsxBufferToMarkdown(buf: Buffer, language: AppLanguage): Promise<string> {
+  const readEntry = createDocumentZipReader(language)
   const zip = await JSZip.loadAsync(buf)
   const sharedStrings: string[] = []
   const ssFile = zip.files['xl/sharedStrings.xml']
   if (ssFile) {
-    const ssXml = await ssFile.async('string')
+    const ssXml = await readEntry(ssFile)
     const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g
     let sim: RegExpExecArray | null
     while ((sim = siRe.exec(ssXml)) !== null) {
@@ -547,31 +662,43 @@ async function convertXlsxBufferToMarkdown(buf: Buffer): Promise<string> {
     }
   }
 
-  // Resolve sheet names from workbook.xml if present
-  const sheetNames: string[] = []
-  const wbFile = zip.files['xl/workbook.xml']
-  if (wbFile) {
-    const wbXml = await wbFile.async('string')
-    const sheetRe = /<sheet\b[^>]*name="([^"]+)"/g
-    let sm: RegExpExecArray | null
-    while ((sm = sheetRe.exec(wbXml)) !== null) {
-      sheetNames.push(decodeXmlEntities(sm[1]))
+  const sheetFiles = Object.keys(zip.files)
+    .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
+    .sort((a, b) => Number(a.match(/sheet(\d+)\.xml$/i)?.[1]) - Number(b.match(/sheet(\d+)\.xml$/i)?.[1]))
+  const attributes = (tag: string) => new Map(
+    [...tag.matchAll(/([\w:-]+)\s*=\s*(["'])(.*?)\2/g)].map((m) => [m[1], decodeXmlEntities(m[3])])
+  )
+  const targets = new Map<string, string>()
+  const rels = zip.file('xl/_rels/workbook.xml.rels')
+  if (rels) {
+    for (const [tag] of (await readEntry(rels)).matchAll(/<Relationship\b[^>]*>/g)) {
+      const fields = attributes(tag)
+      const id = fields.get('Id')
+      const target = fields.get('Target')
+      if (!id || !target || fields.get('TargetMode') === 'External' ||
+        !fields.get('Type')?.endsWith('/worksheet')) continue
+      const rel = path.posix.normalize(target.startsWith('/') ? target.slice(1) : `xl/${target}`)
+      if (rel.startsWith('xl/') && zip.file(rel)) targets.set(id, rel)
     }
   }
 
-  const sheetFiles = Object.keys(zip.files)
-    .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
-    .sort((a, b) => {
-      const na = Number(a.match(/sheet(\d+)\.xml$/i)?.[1] ?? 0)
-      const nb = Number(b.match(/sheet(\d+)\.xml$/i)?.[1] ?? 0)
-      return na - nb
+  const workbook = zip.file('xl/workbook.xml')
+  const sheets = workbook ? [...(await readEntry(workbook)).matchAll(/<sheet\b[^>]*>/g)]
+    .map(([tag]) => attributes(tag)) : []
+  const mappedPaths = sheets.map((sheet) => targets.get(sheet.get('r:id') ?? ''))
+  const hasRelationships = targets.size > 0
+  const sheetEntries = (sheets.length > 0 ? sheets : sheetFiles.map(() => new Map<string, string>()))
+    .flatMap((sheet, i) => {
+      const rel = hasRelationships && sheet.has('r:id') ? mappedPaths[i] : sheetFiles[i]
+      const file = rel ? zip.file(rel) : null
+      return file ? [{ file, title: sheet.get('name') || `Sheet ${i + 1}` }] : []
     })
 
   const MAX_XLSX_COLS = 200
   const MAX_XLSX_ROWS = 2000
   const blocks: string[] = []
-  for (let i = 0; i < sheetFiles.length; i++) {
-    const xml = await zip.files[sheetFiles[i]].async('string')
+  for (const { file, title } of sheetEntries) {
+    const xml = await readEntry(file)
     const rows: string[][] = []
     const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g
     let rm: RegExpExecArray | null
@@ -628,8 +755,7 @@ async function convertXlsxBufferToMarkdown(buf: Buffer): Promise<string> {
         `| ${sep.join(' | ')} |`,
         ...padded.slice(1).map((r) => `| ${r.join(' | ')} |`)
       ]
-      const sheetTitle = sheetNames[i] || `Sheet ${i + 1}`
-      blocks.push(`## ${sheetTitle}\n\n${tableLines.join('\n')}`)
+      blocks.push(`## ${title}\n\n${tableLines.join('\n')}`)
     }
   }
   return blocks.join('\n\n')
@@ -704,10 +830,10 @@ export async function convertLocalFileToMarkdown(
     }
   } else if (sourceType === 'pptx') {
     const buf = fs.readFileSync(sourceFilePath)
-    body = await convertPptxBufferToMarkdown(buf)
+    body = await convertPptxBufferToMarkdown(buf, language)
   } else if (sourceType === 'xlsx') {
     const buf = fs.readFileSync(sourceFilePath)
-    body = await convertXlsxBufferToMarkdown(buf)
+    body = await convertXlsxBufferToMarkdown(buf, language)
   }
 
   if (!body || body.replace(/\s+/g, '').length < 10) {

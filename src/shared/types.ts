@@ -520,6 +520,7 @@ export interface ElectronAPI {
   resetPreferences: () => Promise<AppSettings>
   setEditorDirty: (dirty: boolean) => Promise<void>
   openUserDataDir: () => Promise<void>
+  chooseOpenCodeSourceDirectory: () => Promise<AppSettings | null>
   pickDirectory: (title?: string) => Promise<string | null>
   pickRawFiles: () => Promise<string[]>
   getPathForFile: (file: File) => string
@@ -574,7 +575,7 @@ export interface ElectronAPI {
   restoreSnapshot: (snapshotId: string) => Promise<{ restored: string[]; removed?: string[] }>
   listTrash: () => Promise<TrashItem[]>
   restoreTrash: (trashId: string) => Promise<TrashItem>
-  emptyTrash: () => Promise<{ removedCount: number; freedBytes: number }>
+  emptyTrash: (workspaceId?: string) => Promise<{ removedCount: number; freedBytes: number }>
   getOpenCodeStatus: () => Promise<OpenCodeStatus>
   readOpenCodeConfig: () => Promise<OpenCodeConfigData>
   saveOpenCodeConfig: (patch: Partial<OpenCodeConfigData>) => Promise<OpenCodeConfigData>
@@ -609,7 +610,7 @@ export interface ElectronAPI {
   saveCustomOpenCodeTask: (input: SaveCustomOpenCodeTaskInput) => Promise<OpenCodeTemplate[]>
   deleteCustomOpenCodeTask: (taskId: string) => Promise<OpenCodeTemplate[]>
   listOpenCodeRuns: () => Promise<OpenCodeRun[]>
-  clearOpenCodeRuns: () => Promise<OpenCodeRun[]>
+  clearOpenCodeRuns: (workspaceId?: string) => Promise<OpenCodeRun[]>
   runOpenCodeTask: (input: RunOpenCodeTaskInput) => Promise<OpenCodeRun>
   cancelOpenCodeRun: (runId: string) => Promise<boolean>
   checkOpenCodeUpdate: () => Promise<{

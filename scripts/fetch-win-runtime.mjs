@@ -64,7 +64,10 @@ function httpsGet(urlStr, headers = {}, redirectsLeft = 5) {
             reject(new Error(`Redirected to untrusted URL: ${nextUrl}`))
             return
           }
-          httpsGet(nextUrl, headers, redirectsLeft - 1).then(resolve, reject)
+          const nextHeaders = new URL(nextUrl).origin === u.origin
+            ? headers
+            : Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== 'authorization'))
+          httpsGet(nextUrl, nextHeaders, redirectsLeft - 1).then(resolve, reject)
           return
         }
         resolve(res)

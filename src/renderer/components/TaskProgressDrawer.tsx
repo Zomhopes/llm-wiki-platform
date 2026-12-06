@@ -169,7 +169,7 @@ export const TaskProgressDrawer: React.FC<TaskProgressDrawerProps> = ({
               onSelectRun={(id) => setSelectedRunId(id)}
             onExecuteProposal={(sourceRun, parsed, selection) => {
               setSelectedRunId(null)
-              void onExecuteProposal(sourceRun, parsed, selection)
+              return onExecuteProposal(sourceRun, parsed, selection)
             }}
             onRollbackSnapshot={onRollbackSnapshot}
             onOpenPageDrawer={(rel) => {

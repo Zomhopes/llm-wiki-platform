@@ -76,6 +76,15 @@ function resolveEffectiveDark(mode: ThemeMode): boolean {
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
+  const vaultEpochRef = useRef(0)
+  const vaultRefreshSeqRef = useRef(0)
+  const workspaceSwitchSeqRef = useRef(0)
+  const drawerSeqRef = useRef(0)
+  const taskDrawerSeqRef = useRef(0)
+  const healthSeqRef = useRef(0)
+  const indexSeqRef = useRef(0)
+  const switchingRef = useRef(false)
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(false)
   const startupAppliedRef = useRef(false)
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [isDark, setIsDark] = useState(false)
@@ -122,15 +131,38 @@ export default function App() {
     }, 3200)
   }, [])
 
+  const closePageDrawer = useCallback(() => {
+    ++drawerSeqRef.current
+    setDrawerPage(null)
+  }, [])
+
+  const closeTaskDrawer = useCallback(() => {
+    ++taskDrawerSeqRef.current
+    setTaskDrawerOpen(false)
+  }, [])
+
   const resetVaultScopedUiState = useCallback(() => {
     setSelectedEditorRel(null)
-    setDrawerPage(null)
+    closePageDrawer()
+    setBackupDrawerOpen(false)
     setLastSyncResult(null)
     setExternalChange(null)
+    setHealthRunning(false)
+    setHealth(null)
+    setOverview(null)
+    setPages([])
+    setIndexPreview(null)
+    setSyncQueue([])
     handleEditorDirtyChange(false)
-  }, [handleEditorDirtyChange])
+  }, [closePageDrawer, handleEditorDirtyChange])
 
   const refreshVaultData = useCallback(async () => {
+    if (switchingRef.current) return
+    const epoch = vaultEpochRef.current
+    const seq = ++vaultRefreshSeqRef.current
+    const healthSeq = healthSeqRef.current
+    const indexSeq = indexSeqRef.current
+    const current = () => epoch === vaultEpochRef.current && seq === vaultRefreshSeqRef.current
     try {
       const [ov, pg, hl, idx, q] = await Promise.all([
         window.api.getOverview(),
@@ -139,18 +171,59 @@ export default function App() {
         window.api.previewIndexSync(),
         window.api.getSyncQueue()
       ])
+      if (!current()) return
       setOverview(ov)
       setPages(pg)
-      setHealth(hl)
-      setIndexPreview(idx)
+      if (healthSeq === healthSeqRef.current) setHealth(hl)
+      if (indexSeq === indexSeqRef.current) setIndexPreview(idx)
       setSyncQueue(q)
     } catch {
+      if (!current()) return
       setOverview(null)
       setPages([])
-      setHealth(null)
-      setIndexPreview(null)
+      if (healthSeq === healthSeqRef.current) setHealth(null)
+      if (indexSeq === indexSeqRef.current) setIndexPreview(null)
       setSyncQueue([])
     }
+  }, [])
+
+  const changeWorkspace = useCallback(async <T,>(
+    action: () => Promise<T>,
+    readSettings: (result: T) => AppSettings
+  ): Promise<T | undefined> => {
+    const seq = ++workspaceSwitchSeqRef.current
+    ++vaultEpochRef.current
+    ++healthSeqRef.current
+    ++indexSeqRef.current
+    ++drawerSeqRef.current
+    ++taskDrawerSeqRef.current
+    switchingRef.current = true
+    setSwitchingWorkspace(true)
+    let result: T
+    try {
+      result = await action()
+      if (seq !== workspaceSwitchSeqRef.current) return
+      setSettings(readSettings(result))
+      resetVaultScopedUiState()
+    } catch (err) {
+      if (seq !== workspaceSwitchSeqRef.current) return
+      setHealthRunning(false)
+      throw err
+    } finally {
+      if (seq === workspaceSwitchSeqRef.current) {
+        switchingRef.current = false
+        setSwitchingWorkspace(false)
+      }
+    }
+    await refreshVaultData()
+    if (seq === workspaceSwitchSeqRef.current) return result
+  }, [refreshVaultData, resetVaultScopedUiState])
+
+  const updatePreferences = useCallback(async (patch: Partial<AppSettings>) => {
+    const epoch = vaultEpochRef.current
+    const next = await window.api.updateSettings(patch)
+    if (epoch === vaultEpochRef.current && !switchingRef.current) setSettings(next)
+    return next
   }, [])
 
   const mergeRunsPreferTerminal = useCallback((incoming: OpenCodeRun[], current: OpenCodeRun[]): OpenCodeRun[] => {
@@ -165,12 +238,14 @@ export default function App() {
   }, [])
 
   const refreshAll = useCallback(async () => {
+    const epoch = vaultEpochRef.current
     setInitError(null)
     try {
       const [st, ocRuns] = await Promise.all([
         window.api.getSettings(),
         window.api.listOpenCodeRuns()
       ])
+      if (epoch !== vaultEpochRef.current) return
       setSettings(st)
       setRuns((prev) => mergeRunsPreferTerminal(ocRuns, prev))
       setActiveRun((prev) => {
@@ -196,7 +271,7 @@ export default function App() {
         setWorkspaceModalOpen(true)
       }
     } catch (e: unknown) {
-      setInitError(e instanceof Error ? e.message : String(e))
+      if (epoch === vaultEpochRef.current) setInitError(e instanceof Error ? e.message : String(e))
     }
   }, [refreshVaultData, mergeRunsPreferTerminal])
 
@@ -206,7 +281,7 @@ export default function App() {
       if (
         (activeTab === 'editor' || activeTab === 'raw') &&
         editorDirtyRef.current &&
-        !window.confirm(t('app.confirmLeaveUnsaved'))
+        !window.confirm(tRef.current('app.confirmLeaveUnsaved'))
       ) {
         return
       }
@@ -215,13 +290,11 @@ export default function App() {
       }
       setActiveTab(tab)
       if (tab !== 'settings' && settings && settings.lastActiveTab !== tab) {
-        void window.api
-          .updateSettings({ lastActiveTab: tab })
-          .then(setSettings)
+        void updatePreferences({ lastActiveTab: tab })
           .catch(() => undefined)
       }
     },
-    [activeTab, settings, handleEditorDirtyChange]
+    [activeTab, settings, handleEditorDirtyChange, updatePreferences]
   )
 
   useEffect(() => {
@@ -268,8 +341,9 @@ export default function App() {
 
   // IPC realtime listeners
   useEffect(() => {
-    const unsubQueue = window.api.onQueueUpdate((q) => setSyncQueue(q))
+    const unsubQueue = window.api.onQueueUpdate((q) => { if (!switchingRef.current) setSyncQueue(q) })
     const unsubSynced = window.api.onAutoSynced((res) => {
+      if (switchingRef.current) return
       setLastSyncResult(res)
       showToast(
         tRef.current('app.toast.autoSynced', {
@@ -282,7 +356,7 @@ export default function App() {
     const unsubOverflow = window.api.onSyncOverflow((count) => {
       showToast(tRef.current('app.toast.syncOverflow', { count }))
     })
-    const unsubExt = window.api.onExternalFileChange((ev) => setExternalChange(ev))
+    const unsubExt = window.api.onExternalFileChange((ev) => { if (!switchingRef.current) setExternalChange(ev) })
     const unsubStream = window.api.onOpenCodeStream((ev) => {
       if (ev.type === 'status' && ev.run) {
         setActiveRun(ev.run)
@@ -314,18 +388,23 @@ export default function App() {
   }, [refreshVaultData, showToast])
 
   const handleOpenPageDrawer = async (relPath: string) => {
+    if (switchingRef.current) return
+    const seq = ++drawerSeqRef.current
     try {
       const detail = await window.api.readPage(relPath)
-      setDrawerPage(detail)
+      if (seq === drawerSeqRef.current) setDrawerPage(detail)
     } catch (e: unknown) {
-      showToast(e instanceof Error ? e.message : String(e))
+      if (seq === drawerSeqRef.current) showToast(e instanceof Error ? e.message : String(e))
     }
   }
 
   const handleRunHealth = async () => {
+    if (switchingRef.current) return
+    const seq = ++healthSeqRef.current
     setHealthRunning(true)
     try {
       const res = await window.api.runHealthCheck()
+      if (seq !== healthSeqRef.current) return
       setHealth(res)
       showToast(
         t('app.toast.healthDone', {
@@ -334,18 +413,22 @@ export default function App() {
         })
       )
     } catch (e: unknown) {
-      showToast(t('app.toast.healthFailed', { error: e instanceof Error ? e.message : String(e) }))
+      if (seq === healthSeqRef.current) showToast(tRef.current('app.toast.healthFailed', { error: e instanceof Error ? e.message : String(e) }))
     } finally {
-      setHealthRunning(false)
+      if (seq === healthSeqRef.current) setHealthRunning(false)
     }
   }
 
   const handleDispatchOpenCode = useCallback(
     async (input: RunOpenCodeTaskInput, opts?: { openDrawer?: boolean }) => {
+      if (switchingRef.current) return
+      const epoch = vaultEpochRef.current
+      const drawerSeq = taskDrawerSeqRef.current
       try {
         const run = await window.api.runOpenCodeTask(input)
+        if (epoch !== vaultEpochRef.current) return
         setActiveRun((prev) => (prev && prev.id === run.id ? prev : run))
-        if (opts?.openDrawer !== false) {
+        if (opts?.openDrawer !== false && drawerSeq === taskDrawerSeqRef.current) {
           setTaskDrawerOpen(true)
         }
       } catch (e: unknown) {
@@ -363,8 +446,10 @@ export default function App() {
 
   const handleDispatchTemplate = useCallback(
     async (templateId: string) => {
+      const epoch = vaultEpochRef.current
       try {
         const tpls = await window.api.listOpenCodeTemplates()
+        if (epoch !== vaultEpochRef.current) return
         const tpl = tpls.find((t) => t.id === templateId)
         if (!tpl) return
         const reportPrompt = tpl.builtin !== false ? tpl.prompt : wrapReportPrompt(tpl.prompt)
@@ -392,7 +477,7 @@ export default function App() {
       await handleDispatchOpenCode(
         {
           templateId: `${sourceRun.templateId}:execute`,
-          title: t('app.toast.executeTitle', { title: sourceRun.title }),
+          title: tRef.current('app.toast.executeTitle', { title: sourceRun.title }),
           prompt: executePrompt,
           phase: 'execute',
           sourceRunId: sourceRun.id,
@@ -421,38 +506,36 @@ export default function App() {
     [handleDispatchOpenCode]
   )
 
-  const handleSwitchWorkspace = useCallback(
-    (id: string) => {
-      if (editorDirty && !window.confirm(t('app.confirmSwitchWsUnsaved'))) {
-        return
-      }
-      void window.api
-        .switchWorkspace(id)
-        .then((st) => {
-          setSettings(st)
-          resetVaultScopedUiState()
-          void refreshVaultData()
-        })
-        .catch((e: unknown) => showToast(e instanceof Error ? e.message : String(e)))
-    },
-    [editorDirty, refreshVaultData, resetVaultScopedUiState, showToast]
-  )
+  const switchWorkspace = useCallback(async (id: string) => {
+    if (settings?.activeWorkspaceId === id && !switchingRef.current) return
+    if (editorDirtyRef.current && !window.confirm(tRef.current('app.confirmSwitchWsUnsaved'))) return
+    return changeWorkspace(() => window.api.switchWorkspace(id), (next) => next)
+  }, [changeWorkspace, settings?.activeWorkspaceId])
+
+  const handleSwitchWorkspace = useCallback((id: string) => {
+    void switchWorkspace(id).catch((err: unknown) => showToast(err instanceof Error ? err.message : String(err)))
+  }, [showToast, switchWorkspace])
+
   const handleRollbackOpenCodeSnapshot = useCallback(
     async (snapshotId: string) => {
+      if (switchingRef.current) return
+      const epoch = vaultEpochRef.current
       try {
         const res = await window.api.restoreSnapshot(snapshotId)
+        if (epoch !== vaultEpochRef.current) return
         await refreshVaultData()
+        if (epoch !== vaultEpochRef.current) return
         const removedCount = res.removed?.length ?? 0
         showToast(
           removedCount > 0
-            ? t('app.toast.rollbackWithRemoved', {
+            ? tRef.current('app.toast.rollbackWithRemoved', {
                 restored: res.restored.length,
                 removed: removedCount
               })
-            : t('app.toast.rollbackOnlyRestored', { restored: res.restored.length })
+            : tRef.current('app.toast.rollbackOnlyRestored', { restored: res.restored.length })
         )
       } catch (e: unknown) {
-        showToast(t('app.toast.rollbackFailed', { error: e instanceof Error ? e.message : String(e) }))
+        if (epoch === vaultEpochRef.current) showToast(tRef.current('app.toast.rollbackFailed', { error: e instanceof Error ? e.message : String(e) }))
       }
     },
     [refreshVaultData, showToast]
@@ -460,11 +543,11 @@ export default function App() {
 
   const openEditorWithDirtyGuard = useCallback(
     (relPath: string) => {
+      if (activeTab === 'editor' && relPath === (selectedEditorRel ?? pages[0]?.relPath)) return
       if (
         (activeTab === 'editor' || activeTab === 'raw') &&
         editorDirtyRef.current &&
-        (activeTab !== 'editor' || relPath !== selectedEditorRel) &&
-        !window.confirm(t('app.confirmOpenTargetUnsaved'))
+        !window.confirm(tRef.current('app.confirmOpenTargetUnsaved'))
       ) {
         return
       }
@@ -475,14 +558,12 @@ export default function App() {
       if (activeTab !== 'editor') {
         setActiveTab('editor')
         if (settings && settings.lastActiveTab !== 'editor') {
-          void window.api
-            .updateSettings({ lastActiveTab: 'editor' })
-            .then(setSettings)
+          void updatePreferences({ lastActiveTab: 'editor' })
             .catch(() => undefined)
         }
       }
     },
-    [activeTab, selectedEditorRel, settings, handleEditorDirtyChange]
+    [activeTab, selectedEditorRel, pages, settings, handleEditorDirtyChange, updatePreferences]
   )
 
   if (initError && !settings) {
@@ -561,8 +642,10 @@ export default function App() {
         }}
       >
         <Suspense fallback={<PageLoadingFallback />}>
-          {activeTab === 'dashboard' && (
+          {switchingWorkspace && <PageLoadingFallback />}
+          {!switchingWorkspace && activeTab === 'dashboard' && (
             <DashboardPage
+              key={settings.activeWorkspaceId ?? 'none'}
               overview={overview}
               health={health}
               indexPreview={indexPreview}
@@ -585,7 +668,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'editor' && (
+          {!switchingWorkspace && activeTab === 'editor' && (
             <WikiEditorPage
               key={settings.activeWorkspaceId ?? 'none'}
               pages={pages}
@@ -601,7 +684,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'raw' && (
+          {!switchingWorkspace && activeTab === 'raw' && (
             <RawManagerPage
               key={settings.activeWorkspaceId ?? 'none'}
               isDark={isDark}
@@ -610,9 +693,7 @@ export default function App() {
               syncQueue={syncQueue}
               lastSyncResult={lastSyncResult}
               onToggleSyncMode={(syncMode: SyncMode) =>
-                void window.api
-                  .updateSettings({ syncMode })
-                  .then(setSettings)
+                void updatePreferences({ syncMode })
                   .catch((e: unknown) => showToast(e instanceof Error ? e.message : String(e)))
               }
               onOpenWikiPage={(rel) => openEditorWithDirtyGuard(rel)}
@@ -623,8 +704,9 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'health' && (
+          {!switchingWorkspace && activeTab === 'health' && (
             <HealthCenterPage
+              key={settings.activeWorkspaceId ?? 'none'}
               health={health}
               running={healthRunning}
               onRunHealth={handleRunHealth}
@@ -643,21 +725,27 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'index' && (
+          {!switchingWorkspace && activeTab === 'index' && (
             <IndexSyncPage
               preview={indexPreview}
               onRefresh={async () => {
                 try {
-                  setIndexPreview(await window.api.previewIndexSync())
+                  const seq = ++indexSeqRef.current
+                  const result = await window.api.previewIndexSync()
+                  if (seq === indexSeqRef.current) setIndexPreview(result)
                 } catch (e: unknown) {
                   showToast(e instanceof Error ? e.message : String(e))
                 }
               }}
               onApply={async () => {
+                const epoch = vaultEpochRef.current
+                const seq = ++indexSeqRef.current
+                const healthSeq = healthSeqRef.current
                 try {
                   const res = await window.api.applyIndexSync()
+                  if (epoch !== vaultEpochRef.current || seq !== indexSeqRef.current) return
                   setIndexPreview(res.preview)
-                  setHealth(res.health)
+                  if (healthSeq === healthSeqRef.current) setHealth(res.health)
                   await refreshVaultData()
                   showToast(t('app.toast.indexSynced'))
                 } catch (e: unknown) {
@@ -667,7 +755,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'logs' && (
+          {!switchingWorkspace && activeTab === 'logs' && (
             <LogPage
               workspaceKey={settings.activeWorkspaceId ?? ''}
               pages={pages}
@@ -678,7 +766,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'opencode' && (
+          {!switchingWorkspace && activeTab === 'opencode' && (
             <OpenCodePage
               status={openCodeStatus}
               runs={workspaceRuns}
@@ -697,7 +785,7 @@ export default function App() {
               }}
               onSwitchToRunningWorkspace={(wsId) => handleSwitchWorkspace(wsId)}
               onClearRuns={async () => {
-                const nextRuns = await window.api.clearOpenCodeRuns()
+                const nextRuns = await window.api.clearOpenCodeRuns(settings.activeWorkspaceId ?? undefined)
                 setRuns(nextRuns)
                 setActiveRun(nextRuns.find((r) => r.status === 'running') ?? null)
                 showToast(t('app.toast.clearedAiRuns'))
@@ -712,21 +800,22 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'settings' && (
+          {!switchingWorkspace && activeTab === 'settings' && (
             <SettingsPage
               settings={settings}
               openCodeStatus={openCodeStatus}
               initialSection={settingsSection}
               onUpdateSettings={async (patch, silent) => {
-                const st = await window.api.updateSettings(patch)
-                setSettings(st)
+                const st = await updatePreferences(patch)
                 if (patch.language !== undefined && st.activeWorkspaceId) {
                   void refreshVaultData()
                 }
                 if (!silent) showToast(translate(st.language, 'app.toast.settingsSaved'))
               }}
               onResetPreferences={async () => {
+                const epoch = vaultEpochRef.current
                 const st = await window.api.resetPreferences()
+                if (epoch !== vaultEpochRef.current) return
                 setSettings(st)
                 if (st.activeWorkspaceId) {
                   void refreshVaultData()
@@ -734,25 +823,33 @@ export default function App() {
                 showToast(translate(st.language, 'app.toast.prefsReset'))
               }}
               onSwitchWorkspace={async (id) => {
-                const st = await window.api.switchWorkspace(id)
-                setSettings(st)
-                resetVaultScopedUiState()
-                await refreshVaultData()
-                showToast(t('app.toast.wsSwitched'))
+                if (await switchWorkspace(id)) showToast(tRef.current('app.toast.wsSwitched'))
               }}
               onRenameWorkspace={async (id, name) => {
+                const epoch = vaultEpochRef.current
                 const st = await window.api.renameWorkspace(id, name)
+                if (epoch !== vaultEpochRef.current) return
                 setSettings(st)
                 showToast(t('app.toast.wsRenamed'))
               }}
               onRemoveWorkspace={async (id) => {
-                const st = await window.api.removeWorkspace(id)
-                setSettings(st)
-                resetVaultScopedUiState()
-                await refreshVaultData()
-                showToast(t('app.toast.wsRemoved'))
+                if (await changeWorkspace(() => window.api.removeWorkspace(id), (next) => next)) {
+                  showToast(tRef.current('app.toast.wsRemoved'))
+                }
               }}
               onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
+              onChooseOpenCodeSource={async () => {
+                const epoch = vaultEpochRef.current
+                try {
+                  const next = await window.api.chooseOpenCodeSourceDirectory()
+                  if (next && epoch === vaultEpochRef.current) {
+                    setSettings((previous) => previous ? { ...previous, opencodeSourcePath: next.opencodeSourcePath } : next)
+                    showToast(tRef.current('app.toast.settingsSaved'))
+                  }
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : String(err))
+                }
+              }}
               onRefreshOpenCodeStatus={async () =>
                 setOpenCodeStatus(await window.api.getOpenCodeStatus())
               }
@@ -775,18 +872,12 @@ export default function App() {
             open={workspaceModalOpen}
             onClose={() => setWorkspaceModalOpen(false)}
             onImport={async (dirPath) => {
-              const res = await window.api.importWorkspace(dirPath)
-              setSettings(res.settings)
-              resetVaultScopedUiState()
-              await refreshVaultData()
-              showToast(t('app.toast.wsImported', { name: res.workspace.name }))
+              const res = await changeWorkspace(() => window.api.importWorkspace(dirPath), (next) => next.settings)
+              if (res) showToast(tRef.current('app.toast.wsImported', { name: res.workspace.name }))
             }}
             onCreate={async (input) => {
-              const res = await window.api.createWorkspace(input)
-              setSettings(res.settings)
-              resetVaultScopedUiState()
-              await refreshVaultData()
-              showToast(t('app.toast.wsCreated', { name: res.workspace.name }))
+              const res = await changeWorkspace(() => window.api.createWorkspace(input), (next) => next.settings)
+              if (res) showToast(tRef.current('app.toast.wsCreated', { name: res.workspace.name }))
             }}
           />
         </Suspense>
@@ -797,23 +888,26 @@ export default function App() {
           <PageDetailDrawer
             page={drawerPage}
             externalEditor={settings.externalEditor}
-            onClose={() => setDrawerPage(null)}
+            onClose={closePageDrawer}
             onOpenInEditor={(relPath) => {
-              setDrawerPage(null)
+              closePageDrawer()
               openEditorWithDirtyGuard(relPath)
             }}
             onArchive={async (relPath) => {
+              const seq = drawerSeqRef.current
               const updated = await window.api.archivePage(relPath)
+              if (seq !== drawerSeqRef.current) return
               setDrawerPage(updated)
               await refreshVaultData()
               showToast(t('app.toast.markedArchived', { name: updated.name }))
             }}
             onSendToOpenCode={(p) => {
-              setDrawerPage(null)
+              closePageDrawer()
               void handleDispatchOpenCodePrompt(
                 t('app.refineTitle', { name: p.name }),
                 wrapReportPrompt(
-                  `检查 ${p.relPath} 的结构、正文表达、置信度标注与双向链接，提出精简的改进建议。`
+                  t('prompts.refinePage', { path: p.relPath }),
+                  { language: settings.language }
                 )
               )
             }}
@@ -831,11 +925,11 @@ export default function App() {
             pages={pages}
             isAnotherRunning={isAnyRunActive}
             otherWorkspaceRunning={otherWorkspaceRunning}
-            onClose={() => setTaskDrawerOpen(false)}
+            onClose={closeTaskDrawer}
             onCancel={(id) => void window.api.cancelOpenCodeRun(id)}
             onRerun={(run) => void handleRerunOpenCode(run, { openDrawer: true })}
             onSwitchToRunningWorkspace={(wsId) => {
-              setTaskDrawerOpen(false)
+              closeTaskDrawer()
               handleSwitchWorkspace(wsId)
             }}
             onExecuteProposal={(sourceRun, parsed, selection) =>

@@ -688,3 +688,43 @@ describe('Cross-platform isolated runtime env & release asset matching', () => {
     expect(matchOpenCodeReleaseAsset(assets, 'darwin', 'arm64')?.name).toBe('opencode-darwin-arm64.zip')
   })
 })
+
+it.skipIf(process.platform === 'win32')('finalizes synchronous spawn errors and keeps running history until cancellation completes', async () => {
+  const vault = makeTempDir()
+  const state = makeTempDir()
+  const bin = path.join(state, 'mock-opencode')
+  fs.writeFileSync(bin, '#!/bin/sh\nsleep 15\n', { mode: 0o755 })
+  const manager = new OpenCodeManager(state, bin, () => {})
+  const input = { templateId: 'custom', title: 'Run', prompt: 'read', phase: 'execute' } as const
+  await expect(manager.runTask(vault, { ...input, prompt: 'invalid\u0000prompt' }, 'first')).rejects.toThrow()
+  expect(manager.listRuns()[0].status).toBe('error')
+  expect(manager.hasActiveExecuteRun()).toBe(false)
+
+  const release = manager.beginExecuteReservation()
+  const active = await manager.runTask(vault, input, 'second')
+  release()
+  try {
+    expect(manager.hasActiveExecuteRun()).toBe(true)
+    await expect(manager.installReleaseUpdate('https://github.com/anomalyco/opencode/releases/download/v1/opencode.zip')).rejects.toThrow()
+    expect(manager.cancelRun(active.id)).toBe(true)
+    expect(manager.clearRuns('second').find((run) => run.id === active.id)?.status).toBe('running')
+  } finally {
+    await manager.cancelAllRunsAndWait()
+  }
+  expect(manager.listRuns().find((run) => run.id === active.id)?.status).toBe('cancelled')
+  expect(manager.hasActiveExecuteRun()).toBe(false)
+  expect(manager.clearRuns('second')).toMatchObject([{ workspaceId: 'first' }])
+})
+
+it('reports an HTML models response as an unsuccessful live probe', async () => {
+  const state = makeTempDir()
+  const manager = new OpenCodeManager(state, '', () => {})
+  const mock = await startMockServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' })
+    res.end('<html>Sign in</html>')
+  })
+  const result = await manager.detectProviderModels({
+    providerId: 'openai', apiStyle: 'openai', apiKey: 'sample-key', baseURL: mock.baseURL
+  })
+  expect(result.probeStatus).toBe('network_error')
+})

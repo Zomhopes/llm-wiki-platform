@@ -14,18 +14,65 @@ import {
   buildSchemaMd,
   WIKI_HEALTH_CHECK_PY
 } from '../templates/scaffold'
-import { formatDateYYYYMMDD, resolveRealOrLexical, writeFileAtomic } from './safety'
+import { formatDateYYYYMMDD, pathCompareKey, resolveRealOrLexical, writeFileAtomic } from './safety'
 
 const execFileAsync = promisify(execFile)
 
 export const DEFAULT_VAULT_PATH = process.env.LLMWIKI_DEFAULT_VAULT?.trim() || ''
 
 export function makeWorkspaceId(vaultPath: string): string {
-  return crypto.createHash('sha1').update(resolveRealOrLexical(path.resolve(vaultPath))).digest('hex').slice(0, 12)
+  const resolved = resolveRealOrLexical(path.resolve(vaultPath))
+  const canonical = process.platform === 'win32'
+    ? resolved.replace(/^[a-z]:/i, (drive) => drive.toUpperCase())
+    : resolved
+  return crypto.createHash('sha1').update(canonical).digest('hex').slice(0, 12)
 }
 
 function getSettingsPath(stateDir: string): string {
   return path.join(stateDir, 'settings.json')
+}
+
+const NAV_TABS = ['dashboard', 'editor', 'raw', 'health', 'index', 'logs', 'opencode', 'settings'] as const
+const UPDATABLE_PREFERENCE_KEYS = {
+  language: ['zh-CN', 'en'],
+  theme: ['light', 'dark', 'system'],
+  syncMode: ['auto', 'queue'],
+  defaultStartupTab: ['last', 'dashboard', 'editor'],
+  lastActiveTab: NAV_TABS,
+  externalEditor: ['obsidian', 'vscode', 'cursor', 'typora'],
+  defaultEditorMode: ['crepe', 'source'],
+  closeToTray: 'boolean',
+  launchAtLogin: 'boolean',
+  enableNotifications: 'boolean',
+  rawDebounceMs: { min: 0, max: 60_000 },
+  syncOverflowThreshold: { min: 1, max: 10_000 },
+  maxSnapshots: { min: 0, max: 10_000 },
+  ignoredRawDirs: 'paths'
+} as const satisfies Partial<Record<keyof AppSettings, unknown>>
+
+export function normalizePreferencePatch(input: unknown): Partial<AppSettings> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {}
+  const source = input as Record<string, unknown>
+  const result: Record<string, unknown> = {}
+  for (const key of Object.keys(UPDATABLE_PREFERENCE_KEYS) as (keyof typeof UPDATABLE_PREFERENCE_KEYS)[]) {
+    if (!Object.hasOwn(source, key)) continue
+    const value = source[key]
+    const rule = UPDATABLE_PREFERENCE_KEYS[key]
+    if (rule === 'boolean') {
+      if (typeof value === 'boolean') result[key] = value
+    } else if (rule === 'paths') {
+      if (Array.isArray(value) && value.every((path) => typeof path === 'string')) {
+        result[key] = [...new Set(value.map((path: string) => path.trim()).filter(Boolean))]
+      }
+    } else if ('min' in rule) {
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        result[key] = Math.max(rule.min, Math.min(rule.max, Math.floor(value)))
+      }
+    } else if ((rule as readonly unknown[]).includes(value)) {
+      result[key] = value
+    }
+  }
+  return result
 }
 
 export function loadSettings(stateDir: string, defaultOpenCodeSource: string): AppSettings {
@@ -49,7 +96,7 @@ export function loadSettings(stateDir: string, defaultOpenCodeSource: string): A
     }
   }
 
-  const workspaces: WorkspaceInfo[] = (loaded.workspaces ?? []).map((w) => ({
+  const workspaces: WorkspaceInfo[] = (Array.isArray(loaded.workspaces) ? loaded.workspaces : []).filter((w) => w && typeof w.path === 'string').map((w) => ({
     ...w,
     exists: fs.existsSync(w.path)
   }))
@@ -74,25 +121,23 @@ export function loadSettings(stateDir: string, defaultOpenCodeSource: string): A
 
   const settings: AppSettings = {
     language: normalizeLanguage(loaded.language),
-    theme: loaded.theme ?? 'system',
-    syncMode: loaded.syncMode ?? 'auto',
-    closeToTray: loaded.closeToTray ?? true,
-    launchAtLogin: loaded.launchAtLogin ?? false,
-    rawDebounceMs: loaded.rawDebounceMs ?? 5000,
-    ignoredRawDirs: loaded.ignoredRawDirs ?? ['c/linux', 'c/xv6-riscv', '.git', 'node_modules'],
-    opencodeSourcePath: loaded.opencodeSourcePath ?? defaultOpenCodeSource,
+    theme: 'system',
+    syncMode: 'auto',
+    closeToTray: true,
+    launchAtLogin: false,
+    rawDebounceMs: 5000,
+    ignoredRawDirs: ['c/linux', 'c/xv6-riscv', '.git', 'node_modules'],
+    opencodeSourcePath: typeof loaded.opencodeSourcePath === 'string' ? loaded.opencodeSourcePath : defaultOpenCodeSource,
     activeWorkspaceId,
     workspaces,
-    enableNotifications: loaded.enableNotifications ?? true,
-    defaultStartupTab: loaded.defaultStartupTab ?? 'dashboard',
-    lastActiveTab: loaded.lastActiveTab ?? 'dashboard',
-    syncOverflowThreshold:
-      typeof loaded.syncOverflowThreshold === 'number' && loaded.syncOverflowThreshold > 0
-        ? loaded.syncOverflowThreshold
-        : 20,
-    externalEditor: loaded.externalEditor ?? 'obsidian',
-    defaultEditorMode: loaded.defaultEditorMode ?? 'crepe',
-    maxSnapshots: typeof loaded.maxSnapshots === 'number' && loaded.maxSnapshots >= 0 ? loaded.maxSnapshots : 50
+    enableNotifications: true,
+    defaultStartupTab: 'dashboard',
+    lastActiveTab: 'dashboard',
+    syncOverflowThreshold: 20,
+    externalEditor: 'obsidian',
+    defaultEditorMode: 'crepe',
+    maxSnapshots: 50,
+    ...normalizePreferencePatch(loaded)
   }
 
   saveSettings(stateDir, settings)
@@ -159,7 +204,7 @@ export function importWorkspace(stateDir: string, settings: AppSettings, targetD
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
     throw new Error(`目录不存在：${resolved}`)
   }
-  const existing = settings.workspaces.find((w) => resolveRealOrLexical(path.resolve(w.path)) === resolved)
+  const existing = settings.workspaces.find((w) => pathCompareKey(resolveRealOrLexical(path.resolve(w.path))) === pathCompareKey(resolved))
   const now = new Date().toISOString()
   let workspace: WorkspaceInfo
   if (existing) {
@@ -184,13 +229,20 @@ export function importWorkspace(stateDir: string, settings: AppSettings, targetD
 export async function createWorkspaceScaffold(
   stateDir: string,
   settings: AppSettings,
-  input: CreateWorkspaceInput
+  input: CreateWorkspaceInput,
+  getCurrentSettings: () => AppSettings = () => settings
 ): Promise<{ settings: AppSettings; workspace: WorkspaceInfo }> {
   const cleanName = input.name.trim()
   if (!cleanName || cleanName === '.' || cleanName === '..' || /[/:\\]/.test(cleanName)) {
     throw new Error('知识库名称不能为空、不能为 . / .. 且不能包含斜杠')
   }
-  const targetDir = path.resolve(input.parentDir, cleanName)
+  const parentDir = input.parentDir.trim()
+  if (!parentDir || !path.isAbsolute(parentDir)) throw new Error('请选择有效的知识库上级目录')
+  if (process.platform === 'win32' && (/[<>:"|?*\x00-\x1f]/.test(cleanName) ||
+    cleanName.endsWith('.') || /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(cleanName))) {
+    throw new Error('知识库名称包含 Windows 保留名称或字符')
+  }
+  const targetDir = path.resolve(parentDir, cleanName)
   if (fs.existsSync(targetDir)) {
     const stat = fs.statSync(targetDir)
     if (!stat.isDirectory()) {
@@ -245,5 +297,5 @@ export async function createWorkspaceScaffold(
     }
   }
 
-  return importWorkspace(stateDir, settings, targetDir)
+  return importWorkspace(stateDir, getCurrentSettings(), targetDir)
 }

@@ -4,7 +4,10 @@ import os from 'node:os'
 import http from 'node:http'
 import https from 'node:https'
 import crypto from 'node:crypto'
+import { Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { StringDecoder } from 'node:string_decoder'
+import { setTimeout as delay } from 'node:timers/promises'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createSnapshotFromBuffers, writeFileAtomic } from './safety'
@@ -16,11 +19,11 @@ import {
 import {
   OpenCodeJsonStreamParser,
   captureVaultMetaSnapshot,
+  captureMaintenanceBackupBaseline,
   collectMaintenanceSnapshotDelta,
   diffVaultSnapshots,
   formatFriendlyError,
-  normalizeLegacyRun,
-  type VaultTextSnapshotEntry
+  normalizeLegacyRun
 } from './opencode-stream-parser'
 import {
   BUILTIN_TASK_IDS,
@@ -105,7 +108,9 @@ export const BUILTIN_TEMPLATES: OpenCodeTemplate[] = [
 
 export class OpenCodeManager {
   private activeProcs = new Map<string, ChildProcess>()
-  private activeRunFinalizers = new Map<string, () => void>()
+  private activeRunCompletions = new Map<string, Promise<void>>()
+  private cancellingRuns = new Map<string, Promise<void>>()
+  private executeReserved = false
   private activeExecuteRunIds = new Set<string>()
   private activeTempConfigDirs = new Map<string, string>()
   private runs: OpenCodeRun[] = []
@@ -126,7 +131,23 @@ export class OpenCodeManager {
   }
 
   hasActiveExecuteRun(): boolean {
-    return this.activeExecuteRunIds.size > 0
+    return this.executeReserved || this.activeExecuteRunIds.size > 0
+  }
+
+  hasActiveRuns(): boolean {
+    return this.activeProcs.size > 0
+  }
+
+  beginExecuteReservation(): () => void {
+    if (this.executeReserved || this.hasActiveRuns() || this.binaryOpRunning) {
+      throw new Error(translate(this.language, 'ocManager.binaryBusy'))
+    }
+    this.executeReserved = true
+    this.onExecuteStateChange?.(true)
+    return () => {
+      this.executeReserved = false
+      if (!this.hasActiveExecuteRun()) this.onExecuteStateChange?.(false)
+    }
   }
 
   private cleanupTempConfigDir(runId: string): void {
@@ -145,7 +166,7 @@ export class OpenCodeManager {
   private markExecuteEnded(runId: string): void {
     if (!this.activeExecuteRunIds.has(runId)) return
     this.activeExecuteRunIds.delete(runId)
-    if (this.activeExecuteRunIds.size === 0) {
+    if (!this.hasActiveExecuteRun()) {
       this.onExecuteStateChange?.(false)
     }
   }
@@ -204,7 +225,7 @@ export class OpenCodeManager {
     let version: string | null = null
     try {
       const { stdout } = await execFileAsync(resolved.path, ['--version'], {
-        env: buildAugmentedEnv(),
+        env: buildAugmentedEnv(this.runtimeIsolatedEnv),
         timeout: 8000
       })
       version = stdout.trim().split('\n')[0] || null
@@ -733,6 +754,7 @@ export class OpenCodeManager {
 
       const { stdout } = await execFileAsync(resolved.path, ['models', '--standalone'], {
         env: buildAugmentedEnv({
+          ...this.runtimeIsolatedEnv,
           OPENCODE_CONFIG: tmpCfgPath,
           OPENCODE_CONFIG_DIR: tmpDir
         }),
@@ -895,8 +917,9 @@ export class OpenCodeManager {
     return [...this.runs]
   }
 
-  clearRuns(): OpenCodeRun[] {
-    this.runs = this.runs.filter((r) => r.status === 'running')
+  clearRuns(workspaceId?: string): OpenCodeRun[] {
+    this.runs = this.runs.filter((r) => r.status === 'running' || this.activeProcs.has(r.id) ||
+      (workspaceId !== undefined && r.workspaceId !== workspaceId))
     this.saveRunHistory()
     return this.listRuns()
   }
@@ -927,7 +950,7 @@ export class OpenCodeManager {
     input: RunOpenCodeTaskInput,
     workspaceId?: string
   ): Promise<OpenCodeRun> {
-    if (this.activeProcs.size > 0) {
+    if (this.binaryOpRunning || (this.executeReserved && input.phase !== 'execute') || this.activeProcs.size > 0) {
       throw new Error('当前已有 AI 协作任务正在执行中，请等待完成或取消后再启动新任务')
     }
     this.ensureConfigExists()
@@ -944,11 +967,16 @@ export class OpenCodeManager {
     if (cfg.model) args.push('--model', cfg.model)
     args.push('--', input.prompt)
 
-    let beforeSnapshot = new Map<string, VaultTextSnapshotEntry>()
+    let beforeSnapshot: ReturnType<typeof captureVaultMetaSnapshot> | undefined
+    let backupBaseline: ReturnType<typeof captureMaintenanceBackupBaseline> | undefined
+    let beforeSnapshotError: unknown
     try {
       beforeSnapshot = captureVaultMetaSnapshot(vaultRoot)
-    } catch {
-      beforeSnapshot = new Map<string, VaultTextSnapshotEntry>()
+      if (input.createBackupSnapshot && workspaceId) {
+        backupBaseline = captureMaintenanceBackupBaseline(vaultRoot)
+      }
+    } catch (err) {
+      beforeSnapshotError = err
     }
 
     const parser = new OpenCodeJsonStreamParser(vaultRoot, this.language)
@@ -980,7 +1008,8 @@ export class OpenCodeManager {
       if (snapshotFinalized || !input.createBackupSnapshot || !workspaceId) return
       snapshotFinalized = true
       try {
-        const delta = collectMaintenanceSnapshotDelta(beforeSnapshot, vaultRoot)
+        if (!beforeSnapshot || !backupBaseline) throw beforeSnapshotError ?? new Error('Missing backup baseline')
+        const delta = collectMaintenanceSnapshotDelta(beforeSnapshot, vaultRoot, backupBaseline)
         if (delta.modifiedOrDeleted.length === 0 && delta.added.length === 0) return
         const snap = createSnapshotFromBuffers(
           this.stateDir,
@@ -1012,62 +1041,68 @@ export class OpenCodeManager {
       run.reportMarkdown = snap.reportMarkdown
       run.summary = snap.summary
       run.steps = snap.steps
-      run.activeStepText = snap.activeStepText
+      run.activeStepText = this.cancellingRuns.has(run.id)
+        ? translate(this.language, 'ocManager.stopping')
+        : snap.activeStepText
       run.usage = snap.usage
       if (snap.errorMessage) {
         run.errorMessage = snap.errorMessage
       }
     }
 
-    let spawnConfigPath = this.configPath
-    let spawnConfigDir = this.configDir
-    if (!isExecute) {
-      const tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-ro-'))
-      const tmpConfigPath = path.join(tmpConfigDir, 'opencode.json')
-      const roCfg: Record<string, unknown> = {
-        ...this.readParsedConfig(),
-        permission: {
-          '*': 'allow',
-          edit: 'deny',
-          bash: 'deny'
-        }
-      }
-      writeFileAtomic(tmpConfigPath, JSON.stringify(roCfg, null, 2), 0o600)
-      this.activeTempConfigDirs.set(run.id, tmpConfigDir)
-      spawnConfigPath = tmpConfigPath
-      spawnConfigDir = tmpConfigDir
-    } else {
-      const wasEmpty = this.activeExecuteRunIds.size === 0
-      this.activeExecuteRunIds.add(run.id)
-      if (wasEmpty) {
-        this.onExecuteStateChange?.(true)
-      }
-    }
-
-    this.runs.unshift(run)
-    this.saveRunHistory()
-    this.onStream({ runId: run.id, type: 'status', run: cloneRun() })
-
     let child: ChildProcess
     try {
+      let spawnConfigPath = this.configPath
+      let spawnConfigDir = this.configDir
+      if (!isExecute) {
+        const tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-ro-'))
+        this.activeTempConfigDirs.set(run.id, tmpConfigDir)
+        const tmpConfigPath = path.join(tmpConfigDir, 'opencode.json')
+        const roCfg: Record<string, unknown> = {
+          ...this.readParsedConfig(),
+          permission: { '*': 'allow', edit: 'deny', bash: 'deny' }
+        }
+        writeFileAtomic(tmpConfigPath, JSON.stringify(roCfg, null, 2), 0o600)
+        spawnConfigPath = tmpConfigPath
+        spawnConfigDir = tmpConfigDir
+      } else {
+        const notify = !this.hasActiveExecuteRun()
+        this.activeExecuteRunIds.add(run.id)
+        if (notify) this.onExecuteStateChange?.(true)
+      }
+
+      this.runs.unshift(run)
+      this.saveRunHistory()
+      this.onStream({ runId: run.id, type: 'status', run: cloneRun() })
+
+      const env = buildAugmentedEnv({
+        ...this.runtimeIsolatedEnv,
+        OPENCODE_CONFIG: spawnConfigPath,
+        OPENCODE_CONFIG_DIR: spawnConfigDir
+      })
+      if (!isExecute) {
+        delete env.OPENCODE_CONFIG_CONTENT
+        delete env.OPENCODE_PERMISSION
+      }
       child = spawn(resolved.path, args, {
         cwd: vaultRoot,
         shell: false,
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: buildAugmentedEnv({
-          ...this.runtimeIsolatedEnv,
-          OPENCODE_CONFIG: spawnConfigPath,
-          OPENCODE_CONFIG_DIR: spawnConfigDir
-        })
+        env
       })
     } catch (err) {
+      run.status = 'error'
+      run.endedAt = new Date().toISOString()
+      run.errorMessage = formatFriendlyError(err instanceof Error ? err.message : String(err), this.language)
+      run.activeStepText = undefined
       this.cleanupTempConfigDir(run.id)
       this.markExecuteEnded(run.id)
+      if (!this.runs.includes(run)) this.runs.unshift(run)
+      this.persistCompletedRun(run.id, cloneRun())
       throw err
     }
     this.activeProcs.set(run.id, child)
-    this.activeRunFinalizers.set(run.id, finalizeBackupSnapshotIfNeeded)
 
     let finished = false
     let emitTimer: ReturnType<typeof setTimeout> | null = null
@@ -1105,135 +1140,107 @@ export class OpenCodeManager {
       }
     })
 
-    child.on('error', (err) => {
-      if (finished) return
-      finished = true
-      if (emitTimer) {
-        clearTimeout(emitTimer)
-        emitTimer = null
-      }
-      parser.feedStdout(stdoutDecoder.end())
-      parser.feedStderr(stderrDecoder.end())
-      parser.flush()
-      applySnapshot(true)
-      finalizeBackupSnapshotIfNeeded()
-      run.status = 'error'
-      run.activeStepText = undefined
-      run.errorMessage = formatFriendlyError(err.message, this.language)
-      run.endedAt = new Date().toISOString()
-      this.activeProcs.delete(run.id)
-      this.activeRunFinalizers.delete(run.id)
-      this.cleanupTempConfigDir(run.id)
-      this.markExecuteEnded(run.id)
-      this.saveRunHistory()
-      this.onStream({ runId: run.id, type: 'done', run: cloneRun() })
+    let processError: Error | undefined
+    child.on('error', (err) => { processError = err })
+    const completion = new Promise<void>((resolve) => {
+      child.once('close', (code) => {
+        void (async () => {
+          finished = true
+          if (emitTimer) clearTimeout(emitTimer)
+          const termination = this.cancellingRuns.get(run.id)
+          try {
+            if (termination) await termination
+            parser.feedStdout(stdoutDecoder.end())
+            parser.feedStderr(stderrDecoder.end())
+            parser.flush()
+            run.status = termination ? 'cancelled' : code === 0 && !processError ? 'success' : 'error'
+            const failed = run.status === 'error'
+            applySnapshot(failed)
+            if (processError) run.errorMessage = formatFriendlyError(processError.message, this.language)
+            if (failed && !run.errorMessage) run.errorMessage = translate(this.language, 'ocManager.runFailed')
+            finalizeBackupSnapshotIfNeeded()
+            try {
+              run.fileChanges = beforeSnapshot ? diffVaultSnapshots(beforeSnapshot, vaultRoot) : []
+            } catch {
+              run.fileChanges = []
+            }
+          } catch (err) {
+            run.status = 'error'
+            run.errorMessage = formatFriendlyError(String(err), this.language)
+          } finally {
+            run.activeStepText = undefined
+            run.exitCode = code
+            run.endedAt = new Date().toISOString()
+            this.activeProcs.delete(run.id)
+            this.cancellingRuns.delete(run.id)
+            this.activeRunCompletions.delete(run.id)
+            this.cleanupTempConfigDir(run.id)
+            this.markExecuteEnded(run.id)
+            this.persistCompletedRun(run.id, cloneRun())
+            resolve()
+          }
+        })()
+      })
     })
-
-    child.on('close', (code) => {
-      if (finished) return
-      finished = true
-      if (emitTimer) {
-        clearTimeout(emitTimer)
-        emitTimer = null
-      }
-      parser.feedStdout(stdoutDecoder.end())
-      parser.feedStderr(stderrDecoder.end())
-      parser.flush()
-      if (run.status === 'running') {
-        run.status = code === 0 ? 'success' : 'error'
-      }
-      const isFailed = run.status === 'error'
-      applySnapshot(isFailed)
-      finalizeBackupSnapshotIfNeeded()
-      try {
-        run.fileChanges = diffVaultSnapshots(beforeSnapshot, vaultRoot)
-      } catch {
-        run.fileChanges = []
-      }
-      if (isFailed && !run.errorMessage) {
-        run.errorMessage = '任务未能顺利完成，请检查模型配置与网络连接后重试。'
-      }
-      run.activeStepText = undefined
-      run.exitCode = code
-      run.endedAt = new Date().toISOString()
-      this.activeProcs.delete(run.id)
-      this.activeRunFinalizers.delete(run.id)
-      this.cleanupTempConfigDir(run.id)
-      this.markExecuteEnded(run.id)
-      const stillInHistory = this.runs.some((r) => r.id === run.id)
-      if (stillInHistory) {
-        this.saveRunHistory()
-        this.onStream({ runId: run.id, type: 'done', run: cloneRun() })
-      }
-    })
+    this.activeRunCompletions.set(run.id, completion)
 
     void flushEmit
     return cloneRun()
   }
 
-  private signalProcessTree(proc: ChildProcess, sig: NodeJS.Signals): void {
+  private persistCompletedRun(runId: string, run: OpenCodeRun): void {
     try {
-      if (proc.pid && process.platform === 'win32') {
-        execFile('taskkill', ['/pid', String(proc.pid), '/T', '/F'], () => {
-          // Best-effort process tree termination on Windows
-        })
-        return
-      }
-      if (proc.pid && process.platform !== 'win32') {
-        process.kill(-proc.pid, sig)
-        return
-      }
-    } catch {
-      // Fallback to direct kill
+      this.saveRunHistory()
+    } catch (err) {
+      console.error('[opencode] Could not save completed task:', err)
     }
-    try {
-      proc.kill(sig)
-    } catch {
-      // Ignore already exited
-    }
+    this.onStream({ runId, type: 'done', run })
   }
 
-  cancelRun(runId: string): boolean {
-    const proc = this.activeProcs.get(runId)
-    const run = this.runs.find((r) => r.id === runId)
-    if (!proc) return false
-    if (run) {
-      run.status = 'cancelled'
-      run.activeStepText = undefined
-      run.endedAt = new Date().toISOString()
-      this.onStream({ runId, type: 'update', run: { ...run, steps: run.steps ? [...run.steps] : [] } })
-      this.saveRunHistory()
-    }
-    this.signalProcessTree(proc, 'SIGTERM')
-    const killTimer = setTimeout(() => {
-      if (proc.exitCode === null && proc.signalCode === null && this.activeProcs.has(runId)) {
-        this.signalProcessTree(proc, 'SIGKILL')
+  private async terminateProcessTree(proc: ChildProcess, timeoutMs: number): Promise<void> {
+    if (!proc.pid) return
+    if (process.platform === 'win32') {
+      try {
+        await execFileAsync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { timeout: timeoutMs })
+      } catch (err) {
+        if (proc.exitCode === null && proc.signalCode === null && !proc.kill('SIGKILL')) throw err
       }
-    }, 2500)
-    killTimer.unref()
+      return
+    }
+    const signalGroup = (signal: NodeJS.Signals | 0) => {
+      try {
+        process.kill(-proc.pid!, signal)
+        return true
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false
+        throw err
+      }
+    }
+    if (!signalGroup('SIGTERM')) return
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline && signalGroup(0)) await delay(50)
+    if (signalGroup('SIGKILL')) await delay(50)
+  }
+
+  cancelRun(runId: string, timeoutMs = 2500): boolean {
+    const proc = this.activeProcs.get(runId)
+    if (!proc) return false
+    if (this.cancellingRuns.has(runId)) return true
+    const termination = this.terminateProcessTree(proc, timeoutMs)
+    this.cancellingRuns.set(runId, termination)
+    void termination.catch((err) => console.error('[opencode] Could not stop process tree:', err))
+    const run = this.runs.find((entry) => entry.id === runId)
+    if (run) {
+      run.activeStepText = translate(this.language, 'ocManager.stopping')
+      this.onStream({ runId, type: 'update', run: { ...run } })
+    }
     return true
   }
 
-  cancelAllRuns(): void {
-    let changed = false
-    for (const [runId, proc] of this.activeProcs.entries()) {
-      this.signalProcessTree(proc, 'SIGTERM')
-      const finalizer = this.activeRunFinalizers.get(runId)
-      if (finalizer) finalizer()
-      const run = this.runs.find((r) => r.id === runId)
-      if (run && run.status === 'running') {
-        run.status = 'cancelled'
-        run.activeStepText = undefined
-        run.endedAt = new Date().toISOString()
-        run.errorMessage = run.errorMessage || '应用退出，已中止运行中任务'
-        changed = true
-      }
-      this.cleanupTempConfigDir(runId)
-      this.markExecuteEnded(runId)
-    }
-    if (changed) this.saveRunHistory()
-    this.activeProcs.clear()
-    this.activeRunFinalizers.clear()
+  async cancelAllRunsAndWait(timeoutMs = 3000): Promise<void> {
+    const completing = [...this.activeRunCompletions.values()]
+    for (const runId of this.activeProcs.keys()) this.cancelRun(runId, timeoutMs)
+    await Promise.all(completing)
   }
 
   markSnapshotRolledBack(snapshotId: string): boolean {
@@ -1335,93 +1342,71 @@ export class OpenCodeManager {
       hasUpdate: Boolean(
         latestVersion &&
           assetUrl &&
-          isAllowedReleaseAssetUrl(assetUrl) &&
+          isAllowedEntryAssetUrl(assetUrl) &&
           isVersionNewer(latestVersion, status.version)
       )
     }
   }
 
   async installReleaseUpdate(assetUrl: string): Promise<OpenCodeStatus> {
-    if (this.binaryOpRunning) {
-      throw new Error('已有 OpenCode 编译或更新任务正在进行中，请稍候')
+    if (this.binaryOpRunning || this.activeProcs.size > 0 || this.hasActiveExecuteRun()) {
+      throw new Error(translate(this.language, 'ocManager.binaryBusy'))
     }
-    if (!isAllowedReleaseAssetUrl(assetUrl)) {
+    if (!isAllowedEntryAssetUrl(assetUrl)) {
       throw new Error('权限拒绝：更新包地址必须是 GitHub Releases 官方 HTTPS 链接')
     }
     this.binaryOpRunning = true
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-upd-'))
-    const urlPath = new URL(assetUrl).pathname.toLowerCase()
-    const archivePath = path.join(tmpDir, urlPath.endsWith('.zip') ? 'pkg.zip' : 'pkg.tar.gz')
-    const hadPrev = fs.existsSync(this.userBinPath)
-    const prevBak = `${this.userBinPath}.prev`
-    const stageBin = `${this.userBinPath}.staging.${process.pid}`
-    fs.mkdirSync(path.dirname(this.userBinPath), { recursive: true })
-    if (hadPrev) {
-      fs.copyFileSync(this.userBinPath, prevBak)
-    }
+    let tmpDir: string | undefined
     try {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-upd-'))
+      const isZip = new URL(assetUrl).pathname.toLowerCase().endsWith('.zip')
+      const archivePath = path.join(tmpDir, isZip ? 'pkg.zip' : 'pkg.tar.gz')
       await downloadFile(assetUrl, archivePath)
-      if (archivePath.endsWith('.zip')) {
-        if (process.platform === 'win32') {
-          try {
-            await execFileAsync('tar', ['-xf', archivePath, '-C', tmpDir])
-          } catch {
-            await execFileAsync('powershell', [
-              '-NoProfile',
-              '-Command',
-              `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${tmpDir.replace(/'/g, "''")}' -Force`
-            ])
-          }
-        } else {
-          await execFileAsync('unzip', ['-q', archivePath, '-d', tmpDir])
-        }
-      } else {
-        await execFileAsync('tar', ['-xzf', archivePath, '-C', tmpDir])
-      }
-      const found = findExecutableNamed(tmpDir, OPENCODE_BIN_NAME)
-      if (!found) throw new Error(`更新包内未找到 ${OPENCODE_BIN_NAME} 可执行文件`)
-      fs.copyFileSync(found, stageBin)
-      if (process.platform !== 'win32') {
-        fs.chmodSync(stageBin, 0o755)
-      }
-      const { stdout } = await execFileAsync(stageBin, ['--version'], {
+      const content = await readReleaseExecutable(archivePath, isZip)
+      const executable = path.join(tmpDir, OPENCODE_BIN_NAME)
+      writeFileAtomic(executable, content, 0o755)
+      const { stdout } = await execFileAsync(executable, ['--version'], {
         env: buildAugmentedEnv(this.runtimeIsolatedEnv),
         timeout: 8000
       })
-      if (!stdout.trim()) throw new Error('更新后校验 --version 失败，已自动回滚')
-      if (process.platform === 'win32' && fs.existsSync(this.userBinPath)) {
-        fs.rmSync(this.userBinPath, { force: true })
-      }
-      fs.renameSync(stageBin, this.userBinPath)
-      if (fs.existsSync(prevBak)) fs.rmSync(prevBak, { force: true })
+      if (!stdout.trim()) throw new Error('更新后校验 --version 失败')
+      writeFileAtomic(this.userBinPath, content, 0o755)
       return await this.getStatus()
-    } catch (err) {
-      if (fs.existsSync(stageBin)) fs.rmSync(stageBin, { force: true })
-      if (hadPrev && fs.existsSync(prevBak)) {
-        fs.copyFileSync(prevBak, this.userBinPath)
-        fs.rmSync(prevBak, { force: true })
-      } else if (!hadPrev && fs.existsSync(this.userBinPath)) {
-        fs.rmSync(this.userBinPath, { force: true })
-      }
-      throw err
     } finally {
       this.binaryOpRunning = false
-      fs.rmSync(tmpDir, { recursive: true, force: true })
+      if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   }
 }
 
-function findExecutableNamed(dir: string, target: string): string | null {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, e.name)
-    if (e.isDirectory()) {
-      const hit = findExecutableNamed(p, target)
-      if (hit) return hit
-    } else if (e.isFile() && e.name.toLowerCase() === target.toLowerCase()) {
-      return p
+const MAX_RELEASE_BYTES = 256 * 1024 * 1024
+
+async function readReleaseExecutable(archivePath: string, isZip: boolean): Promise<Buffer> {
+  const unzip = isZip && process.platform !== 'win32'
+  const tool = unzip ? 'unzip' : 'tar'
+  const listArgs = unzip ? ['-Z1', archivePath] : [isZip ? '-tf' : '-tzf', archivePath]
+  const { stdout } = await execFileAsync(tool, listArgs, { timeout: 30_000 })
+  const paths = stdout.split(/\r?\n/).filter(Boolean)
+  const executablePaths: string[] = []
+  for (const entry of paths) {
+    const clean = entry.replace(/^\.\//, '').replace(/\/$/, '')
+    if (!clean && (entry === './' || entry === '.')) continue
+    if (!/^[a-z0-9_.@+ /-]+$/i.test(clean) ||
+      clean.split('/').some((segment) => !segment || segment === '..' || segment === '.')) {
+      throw new Error('Invalid path in OpenCode release archive')
+    }
+    if (!entry.endsWith('/') && path.posix.basename(clean).toLowerCase() === OPENCODE_BIN_NAME) {
+      executablePaths.push(entry)
     }
   }
-  return null
+  if (executablePaths.length !== 1) throw new Error(`Expected a single ${OPENCODE_BIN_NAME} in the release archive`)
+  const member = executablePaths[0]
+  const args = unzip ? ['-p', archivePath, member] : [isZip ? '-xOf' : '-xOzf', archivePath, '--', member]
+  const result = await execFileAsync(tool, args, {
+    encoding: 'buffer', maxBuffer: MAX_RELEASE_BYTES, timeout: 30_000
+  })
+  if (result.stdout.length === 0) throw new Error('OpenCode release executable is empty')
+  return result.stdout
 }
 
 async function probeRemoteModels(
@@ -1511,6 +1496,9 @@ async function probeRemoteModels(
       }
     }
 
+    if (res.json === null) {
+      return { status: 'network_error', message: 'The models endpoint did not return JSON.', models: [] }
+    }
     const parsedModels = parseRemoteModelsPayload(res.json, useGoogleNative)
     return {
       status: 'verified',
@@ -1627,21 +1615,20 @@ function sanitizeUrlForError(rawUrl: string): string {
   }
 }
 
-function isAllowedReleaseAssetUrl(assetUrl: string): boolean {
+function isAllowedEntryAssetUrl(assetUrl: string): boolean {
   try {
-    const u = new URL(assetUrl)
-    if (u.protocol !== 'https:') return false
-    const host = u.hostname.toLowerCase()
-    if (host === 'github.com') {
-      return u.pathname.startsWith('/anomalyco/opencode/releases/download/')
-    }
-    return (
-      host === 'objects.githubusercontent.com' ||
-      host === 'release-assets.githubusercontent.com'
-    )
+    const url = new URL(assetUrl)
+    return url.origin === 'https://github.com' && !url.username && !url.password &&
+      /^\/anomalyco\/opencode\/releases\/download\/[^/]+\/[^/]+\.(?:zip|tar\.gz)$/i.test(url.pathname)
   } catch {
     return false
   }
+}
+
+function isAllowedRedirectAssetUrl(url: URL): boolean {
+  return isAllowedEntryAssetUrl(url.href) || (!url.username && !url.password &&
+    (url.origin === 'https://objects.githubusercontent.com' ||
+      url.origin === 'https://release-assets.githubusercontent.com'))
 }
 
 function parseSemverTuple(raw: string | null): [number, number, number] | null {
@@ -1795,7 +1782,7 @@ function downloadFile(
       reject(new Error(`仅支持 HTTPS 安全下载（拒绝协议：${parsedUrl.protocol}）`))
       return
     }
-    if (!isAllowedReleaseAssetUrl(urlStr)) {
+    if (!isAllowedRedirectAssetUrl(parsedUrl)) {
       reject(new Error(`权限拒绝：下载地址不在官方白名单内（${sanitizeUrlForError(urlStr)}）`))
       return
     }
@@ -1822,14 +1809,21 @@ function downloadFile(
         reject(new Error(`下载失败 (HTTP ${code})`))
         return
       }
-      const stream = fs.createWriteStream(dest)
-      res.on('error', (err) => {
-        stream.destroy()
-        reject(err)
+      if (Number(res.headers['content-length']) > MAX_RELEASE_BYTES) {
+        res.destroy()
+        reject(new Error('OpenCode release download exceeds 256 MB'))
+        return
+      }
+      let received = 0
+      const limit = new Transform({
+        transform(chunk: Buffer, _encoding, next) {
+          received += chunk.length
+          if (received > MAX_RELEASE_BYTES) next(new Error('OpenCode release download exceeds 256 MB'))
+          else next(null, chunk)
+        }
       })
-      res.pipe(stream)
-      stream.on('finish', () => stream.close(() => resolve()))
-      stream.on('error', reject)
+      void pipeline(res, limit, fs.createWriteStream(dest)).then(resolve, reject)
+
     })
     req.setTimeout(timeoutMs, () => {
       req.destroy(new Error(`下载超时（>${Math.round(timeoutMs / 1000)}s）`))

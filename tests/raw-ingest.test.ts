@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   archiveRawAttachment,
   assertSafePublicUrl,
@@ -352,4 +352,44 @@ describe('raw/_attachments system ignore, unique naming, and Option A delete/res
     expect(preview.body).toContain('| ColA |  | ColC &#99999999; |')
     expect(preview.body).toContain('| 10 |  | 30 |')
   })
+})
+
+it('keeps the fetch time limit active after receiving response headers', async () => {
+  vi.useFakeTimers()
+  try {
+    const request = fetchWebUrlToMarkdown('https://example.com/article', {
+      language: 'en',
+      lookupImpl: async () => [{ address: '93.184.216.34' }],
+      fetchImpl: async () => new Response(new ReadableStream(), {
+        headers: { 'content-type': 'text/html' }
+      })
+    })
+    const checked = expect(request).rejects.toThrow(/timed out/i)
+    await vi.advanceTimersByTimeAsync(12_100)
+    await checked
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('orders spreadsheet sheets using workbook relationships', async () => {
+  const root = makeTmpDir()
+  const file = path.join(root, 'report.xlsx')
+  const zip = new JSZip()
+  zip.file('xl/workbook.xml', '<workbook><sheets><sheet r:id="rId2" name="Summary"/><sheet name="Details" r:id="rId1"/></sheets></workbook>')
+  zip.file('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Target="/xl/worksheets/sheet2.xml" Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"/></Relationships>')
+  zip.file('xl/worksheets/sheet1.xml', '<worksheet><row><c r="A1" t="inlineStr"><is><t>Details row</t></is></c></row></worksheet>')
+  zip.file('xl/worksheets/sheet2.xml', '<worksheet><row><c r="A1" t="inlineStr"><is><t>Summary row</t></is></c></row></worksheet>')
+  fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
+  const result = await convertLocalFileToMarkdown(file)
+  expect(result.markdown).toMatch(/Summary[\s\S]*?Summary row[\s\S]*?Details[\s\S]*?Details row/)
+})
+
+it('rejects an oversized local attachment before archiving it', () => {
+  const root = makeTmpDir()
+  const file = path.join(root, 'document.txt')
+  fs.writeFileSync(file, '')
+  fs.truncateSync(file, 50 * 1024 * 1024 + 1)
+  expect(() => archiveRawAttachment(root, file, 'en')).toThrow(/50 MB/)
+  expect(fs.existsSync(path.join(root, 'raw/_attachments'))).toBe(false)
 })

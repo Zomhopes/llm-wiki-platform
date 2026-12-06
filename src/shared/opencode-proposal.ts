@@ -1,3 +1,4 @@
+import { translate, type AppLanguage } from './i18n'
 import type {
   OpenCodeExecuteSelection,
   OpenCodeProposalAdvisory,
@@ -107,9 +108,22 @@ function findProposalBlocks(rawMarkdown: string): ProposalBlockMatch[] {
 
 export function wrapReportPrompt(
   taskGoal: string,
-  opts?: { allowCreatePages?: boolean; hasAdvisories?: boolean }
+  opts?: { allowCreatePages?: boolean; hasAdvisories?: boolean; language?: AppLanguage }
 ): string {
   const cleanGoal = taskGoal.trim()
+  if (opts?.language) {
+    const language = opts.language
+    const create = translate(language, opts.allowCreatePages ? 'prompts.canCreate' : 'prompts.existingOnly')
+    const advisory = translate(language, opts.hasAdvisories ? 'prompts.advisoriesOnly' : 'prompts.advisoriesOptional')
+    return [
+      translate(language, 'prompts.reportIntro'),
+      translate(language, 'prompts.reportGoal', { goal: cleanGoal }),
+      translate(language, 'prompts.reportStyle', { rule: create }),
+      translate(language, 'prompts.reportJsonLead'),
+      '<!-- opencode-proposal: {"summary":"Brief overview","items":[{"id":"1","title":"Title","pages":["wiki/...md"],"reason":"Reason","action":"Change"}],"advisories":[{"title":"Title","detail":"Advice"}]} -->',
+      translate(language, 'prompts.reportEmpty', { rule: advisory })
+    ].join('\n')
+  }
   const createRule = opts?.allowCreatePages
     ? '可包含值得新建的对比页/综合页提案。'
     : '聚焦现有知识库页面的修正、合并或增量融合。'
@@ -235,8 +249,33 @@ function extractFallbackSummary(cleanMarkdown: string): string {
   return ''
 }
 
+function parseProposalJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    let corrected = ''
+    let inString = false
+    let escaped = false
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (char === '\\') escaped = true
+        else if (char === '"') inString = false
+      } else if (char === '"') {
+        inString = true
+      } else if (char === ',') {
+        let next = i + 1
+        while (/\s/.test(text[next] ?? '')) next++
+        if (text[next] === '}' || text[next] === ']') continue
+      }
+      corrected += char
+    }
+    return JSON.parse(corrected)
+  }
+}
+
 export function parseProposalReport(rawMarkdown: string): OpenCodeProposalReport {
-  const cleanMarkdown = stripProposalMarker(rawMarkdown)
   const blocks = findProposalBlocks(rawMarkdown)
   const candidates: string[] = blocks.map((b) => b.jsonText)
 
@@ -248,7 +287,7 @@ export function parseProposalReport(rawMarkdown: string): OpenCodeProposalReport
 
   for (let i = candidates.length - 1; i >= 0; i--) {
     try {
-      const parsed = JSON.parse(candidates[i]) as unknown
+      const parsed = parseProposalJson(candidates[i])
       const obj = asObj(parsed)
       if (!obj) continue
       const items = normalizeProposalItems(obj.items)
@@ -264,16 +303,23 @@ export function parseProposalReport(rawMarkdown: string): OpenCodeProposalReport
         summary,
         items,
         advisories,
-        cleanMarkdown
+        cleanMarkdown: stripProposalMarker(rawMarkdown)
       }
     } catch {
       // Try earlier candidate if malformed JSON
     }
   }
 
+  const stripped = stripProposalMarker(rawMarkdown)
+  let cleanMarkdown = rawMarkdown.trim()
+  if (!stripped && cleanMarkdown) {
+    const maxRun = [...cleanMarkdown.matchAll(/~+/g)].reduce((max, [run]) => Math.max(max, run.length), 2)
+    const fence = '~'.repeat(maxRun + 1)
+    cleanMarkdown = `${fence}\n${cleanMarkdown}\n${fence}`
+  }
   return {
     source: 'fallback',
-    summary: extractFallbackSummary(cleanMarkdown),
+    summary: extractFallbackSummary(stripped),
     items: [],
     advisories: [],
     cleanMarkdown

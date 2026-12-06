@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
@@ -59,7 +60,9 @@ import {
   assertSafePublicUrl,
   convertLocalFileToMarkdown,
   fetchWebUrlToMarkdown,
+  fetchPublicHttpResponse,
   isSupportedIngestFile,
+  parsePublicHttpUrl,
   resolveUniqueRawMarkdownRel
 } from './services/raw-ingest'
 import {
@@ -79,18 +82,24 @@ import {
   deleteRawFileToTrash,
   detectExternalRawChanges,
   getRawTree,
-  isIgnoredRawRel,
   previewRawDeleteImpact,
   readRawFileDetail,
   restoreDeletedRawFile,
   writeRawMarkdownFile
 } from './services/raw-manager'
-import { globalWriteQueue, RawWatcherManager } from './services/raw-sync'
+import { globalWriteQueue, RawWatcherManager, SingleWriterQueue } from './services/raw-sync'
+import {
+  clampBoundsToVisibleDisplay,
+  getExternalEditorTarget,
+  isAllowedAppNavigation,
+  resolveWikiAsset
+} from './services/main-ipc-guards'
 import { OpenCodeManager } from './services/opencode-manager'
 import {
   createWorkspaceScaffold,
   importWorkspace,
   loadSettings,
+  normalizePreferencePatch,
   removeWorkspace,
   renameWorkspace,
   resetAppPreferences,
@@ -167,12 +176,13 @@ const openCodeManager = new OpenCodeManager(
   (running) => {
     if (running) rawWatcher.pauseAutoFlush()
     else rawWatcher.resumeAutoFlush()
+    refreshTrayMenu?.()
   }
 )
 openCodeManager.setLanguage(settings.language)
 
 function assertNoActiveAiExecute(): void {
-  if (openCodeManager.hasActiveExecuteRun()) {
+  if (isQuitting || openCodeManager.hasActiveExecuteRun()) {
     throw new Error(translate(settings.language, 'main.aiExecutingLock'))
   }
 }
@@ -214,6 +224,21 @@ const rawWatcher = new RawWatcherManager(
   400,
   () => settings.syncOverflowThreshold
 )
+
+function queueWorkspaceWrite<T>(operation: (workspace: WorkspaceInfo) => Promise<T>): Promise<T> {
+  assertNoActiveAiExecute()
+  const workspace = getActiveWorkspace()
+  return globalWriteQueue.run(async () => {
+    assertNoActiveAiExecute()
+    return operation(workspace)
+  })
+}
+
+function updateWorkspaceWatcher(workspace: WorkspaceInfo, callback: () => void): void {
+  if (settings.activeWorkspaceId === workspace.id && rawWatcher.isWatchingWorkspace(workspace.id)) {
+    callback()
+  }
+}
 
 async function restartWatcherForActiveWorkspace(): Promise<void> {
   try {
@@ -291,45 +316,13 @@ function createTray(): void {
   }
 }
 
-function clampBoundsToVisibleDisplay(bounds: Electron.Rectangle | null): {
-  width: number
-  height: number
-  x?: number
-  y?: number
-} {
-  const defaultWidth = 1360
-  const defaultHeight = 860
-  if (!bounds) return { width: defaultWidth, height: defaultHeight }
-
-  const displays = screen.getAllDisplays()
-  const width = Math.max(1080, bounds.width || defaultWidth)
-  const height = Math.max(700, bounds.height || defaultHeight)
-
-  const isVisible = displays.some((d) => {
-    const wa = d.workArea
-    const overlapX = Math.min(bounds.x + width, wa.x + wa.width) - Math.max(bounds.x, wa.x)
-    const overlapY = Math.min(bounds.y + height, wa.y + wa.height) - Math.max(bounds.y, wa.y)
-    const topBarVisible = bounds.y >= wa.y - 10 && bounds.y < wa.y + wa.height - 40
-    return overlapX >= 120 && overlapY >= 120 && topBarVisible
-  })
-
-  if (isVisible) {
-    return { width, height, x: bounds.x, y: bounds.y }
-  }
-  const primary = screen.getPrimaryDisplay().workArea
-  return {
-    width: Math.min(width, primary.width),
-    height: Math.min(height, primary.height)
-  }
-}
-
 function createWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     openOrFocusMainWindow()
     return
   }
 
-  const safeBounds = clampBoundsToVisibleDisplay(lastWindowBounds)
+  const safeBounds = clampBoundsToVisibleDisplay(lastWindowBounds, screen.getPrimaryDisplay().workArea, screen.getAllDisplays().map((display) => display.workArea))
 
   const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
@@ -337,8 +330,8 @@ function createWindow(): void {
     height: safeBounds.height,
     x: safeBounds.x,
     y: safeBounds.y,
-    minWidth: 1080,
-    minHeight: 700,
+    minWidth: Math.min(1080, safeBounds.width),
+    minHeight: Math.min(700, safeBounds.height),
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset' as const,
@@ -357,14 +350,15 @@ function createWindow(): void {
   })
 
   const appIndexUrl = pathToFileURL(path.join(__dirname, '../renderer/index.html')).toString()
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  const devRendererUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
+  if (devRendererUrl) {
+    void mainWindow.loadURL(devRendererUrl)
   } else {
     void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
 
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, _isInPlace, isMainFrame) => {
-    if (isMainFrame) {
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
       hasUnsavedEditorChanges = false
     }
   })
@@ -381,16 +375,7 @@ function createWindow(): void {
   })
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    const devOrigin = process.env.ELECTRON_RENDERER_URL
-    if (devOrigin && targetUrl.startsWith(devOrigin)) return
-    if (
-      !devOrigin &&
-      (targetUrl === appIndexUrl ||
-        targetUrl.startsWith(`${appIndexUrl}#`) ||
-        targetUrl.startsWith(`${appIndexUrl}?`))
-    ) {
-      return
-    }
+    if (isAllowedAppNavigation(targetUrl, appIndexUrl, devRendererUrl)) return
     event.preventDefault()
     if (/^https?:\/\//i.test(targetUrl)) {
       void shell.openExternal(targetUrl)
@@ -479,74 +464,23 @@ function createWindow(): void {
   refreshTrayMenu?.()
 }
 
-const ALLOWED_ASSET_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp', '.ico', '.pdf'])
-
 function registerProtocols(): void {
   protocol.handle('wiki-asset', (request) => {
     try {
-      const ws = getActiveWorkspace()
-      const url = new URL(request.url)
-      const rawJoined =
-        url.hostname === 'vault'
-          ? url.pathname.replace(/^\/+/, '')
-          : `${url.hostname}${url.pathname}`.replace(/^\/+/, '')
-      const rel = rawJoined
-        .split('/')
-        .map((seg) => {
-          try {
-            return decodeURIComponent(seg)
-          } catch {
-            return seg
-          }
-        })
-        .join('/')
-        .replace(/^\/+/, '')
-      if (!rel || rel.split('/').some((seg) => seg.startsWith('.'))) {
-        return new Response('Forbidden', { status: 403 })
-      }
-      const ext = path.extname(rel).toLowerCase()
-      if (!ALLOWED_ASSET_EXTS.has(ext)) {
-        return new Response('Forbidden', { status: 403 })
-      }
-
-      const candidates = [rel, path.join('raw', rel)]
-      for (const cand of candidates) {
-        try {
-          const abs = assertInsideVault(ws.path, cand)
-          if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-            return net.fetch(pathToFileURL(abs).toString())
-          }
-        } catch {
-          // check next candidate
-        }
-      }
-      // Try basename search under raw/
-      const baseName = path.basename(rel).toLowerCase()
-      const rawDir = path.join(ws.path, 'raw')
-      const stack = fs.existsSync(rawDir) ? [rawDir] : []
-      while (stack.length > 0) {
-        const cur = stack.pop()!
-        for (const e of fs.readdirSync(cur, { withFileTypes: true })) {
-          if (e.name.startsWith('.')) continue
-          const p = path.join(cur, e.name)
-          const subRel = normalizeRelPath(path.relative(rawDir, p))
-          if (isIgnoredRawRel(subRel, settings.ignoredRawDirs)) continue
-          if (e.isDirectory()) stack.push(p)
-          else if (e.isFile() && e.name.toLowerCase() === baseName) {
-            return net.fetch(pathToFileURL(p).toString())
-          }
-        }
-      }
-      return new Response('Not Found', { status: 404 })
+      const abs = resolveWikiAsset(getActiveWorkspace().path, request.url, settings.ignoredRawDirs)
+      return abs ? net.fetch(pathToFileURL(abs).toString()) : new Response('Not Found', { status: 404 })
     } catch {
       return new Response('Forbidden', { status: 403 })
     }
   })
 }
 
+const workspaceChanges = new SingleWriterQueue()
+
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getSettings', () => settings)
-  ipcMain.handle('app:updateSettings', async (_e, patch: Partial<AppSettings>) => {
+  ipcMain.handle('app:updateSettings', async (_e, input: unknown) => {
+    const patch = normalizePreferencePatch(input)
     settings = saveSettings(stateDir, { ...settings, ...patch })
     applyThemeSetting()
     setDefaultMaxSnapshots(settings.maxSnapshots)
@@ -556,6 +490,9 @@ function registerIpcHandlers(): void {
     }
     if (patch.launchAtLogin !== undefined && app.isPackaged) {
       app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin })
+    }
+    if (patch.syncMode !== undefined || patch.rawDebounceMs !== undefined || patch.syncOverflowThreshold !== undefined) {
+      rawWatcher.handleSyncPolicyChange()
     }
     if (patch.ignoredRawDirs !== undefined) {
       await restartWatcherForActiveWorkspace()
@@ -594,6 +531,23 @@ function registerIpcHandlers(): void {
     return res.canceled ? null : res.filePaths[0]
   })
 
+  ipcMain.handle('opencode:chooseSourceDirectory', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: translate(settings.language, 'settings.opencode.pickSourceTitle'),
+      properties: ['openDirectory']
+    }
+    const result = mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return null
+    const dir = resolveRealOrLexical(result.filePaths[0])
+    if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(translate(settings.language, 'main.err.invalidOpenCodeSource'))
+    }
+    settings = saveSettings(stateDir, { ...settings, opencodeSourcePath: dir })
+    return settings
+  })
+
   ipcMain.handle('app:pickRawFiles', async () => {
     const opts: Electron.OpenDialogOptions = {
       title: translate(settings.language, 'main.dialog.pickRawFilesTitle'),
@@ -603,9 +557,9 @@ function registerIpcHandlers(): void {
           name: translate(settings.language, 'main.dialog.filterSupportedDocs'),
           extensions: ['md', 'pdf', 'docx', 'pptx', 'xlsx', 'html', 'htm', 'txt']
         },
-        { name: 'Markdown', extensions: ['md'] },
-        { name: 'Documents (PDF/Office)', extensions: ['pdf', 'docx', 'pptx', 'xlsx'] },
-        { name: 'HTML / Text', extensions: ['html', 'htm', 'txt'] }
+        { name: translate(settings.language, 'main.dialog.filterMarkdown'), extensions: ['md'] },
+        { name: translate(settings.language, 'main.dialog.filterOffice'), extensions: ['pdf', 'docx', 'pptx', 'xlsx'] },
+        { name: translate(settings.language, 'main.dialog.filterText'), extensions: ['html', 'htm', 'txt'] }
       ]
     }
     const res =
@@ -615,21 +569,21 @@ function registerIpcHandlers(): void {
     return res.canceled ? [] : res.filePaths
   })
 
-  ipcMain.handle('workspace:import', async (_e, dirPath: string) => {
+  ipcMain.handle('workspace:import', (_e, dirPath: string) => workspaceChanges.run(async () => {
     const out = importWorkspace(stateDir, settings, dirPath)
     settings = out.settings
     await restartWatcherForActiveWorkspace()
     return out
-  })
+  }))
 
-  ipcMain.handle('workspace:create', async (_e, input: CreateWorkspaceInput) => {
-    const out = await createWorkspaceScaffold(stateDir, settings, input)
+  ipcMain.handle('workspace:create', (_e, input: CreateWorkspaceInput) => workspaceChanges.run(async () => {
+    const out = await createWorkspaceScaffold(stateDir, settings, input, () => settings)
     settings = out.settings
     await restartWatcherForActiveWorkspace()
     return out
-  })
+  }))
 
-  ipcMain.handle('workspace:switch', async (_e, workspaceId: string) => {
+  ipcMain.handle('workspace:switch', (_e, workspaceId: string) => workspaceChanges.run(async () => {
     const found = settings.workspaces.find((w) => w.id === workspaceId)
     if (!found) throw new Error(translate(settings.language, 'main.err.workspaceNotFound'))
     found.lastOpenedAt = new Date().toISOString()
@@ -637,21 +591,21 @@ function registerIpcHandlers(): void {
     settings = saveSettings(stateDir, { ...settings, activeWorkspaceId: workspaceId })
     await restartWatcherForActiveWorkspace()
     return settings
-  })
+  }))
 
-  ipcMain.handle('workspace:rename', (_e, workspaceId: string, name: string) => {
+  ipcMain.handle('workspace:rename', (_e, workspaceId: string, name: string) => workspaceChanges.run(async () => {
     settings = renameWorkspace(stateDir, settings, workspaceId, name)
     return settings
-  })
+  }))
 
-  ipcMain.handle('workspace:remove', async (_e, workspaceId: string) => {
+  ipcMain.handle('workspace:remove', (_e, workspaceId: string) => workspaceChanges.run(async () => {
     const prevActive = settings.activeWorkspaceId
     settings = removeWorkspace(stateDir, settings, workspaceId)
     if (prevActive === workspaceId) {
       await restartWatcherForActiveWorkspace()
     }
     return settings
-  })
+  }))
 
   ipcMain.handle('app:openInFinder', (_e, relPath?: string) => {
     const ws = getActiveWorkspace()
@@ -668,17 +622,21 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:openInExternalEditor', async (_e, relPath: string) => {
     const ws = getActiveWorkspace()
     const abs = assertInsideVault(ws.path, relPath)
-    const appMap: Record<string, string> = {
-      vscode: 'Visual Studio Code',
-      cursor: 'Cursor',
-      typora: 'Typora'
+    const target = getExternalEditorTarget(settings.externalEditor, process.platform, abs)
+    try {
+      if (target.command) {
+        try {
+          await execFileAsync(target.command.file, target.command.args, { shell: false })
+          return
+        } catch (err) {
+          if (!target.uri) throw err
+        }
+      }
+      if (target.uri) await shell.openExternal(target.uri)
+    } catch {
+      const error = await shell.openPath(abs)
+      if (error) throw new Error(error)
     }
-    const targetApp = appMap[settings.externalEditor]
-    if (targetApp) {
-      await execFileAsync('open', ['-a', targetApp, abs])
-      return
-    }
-    await shell.openExternal(`obsidian://open?path=${encodeURIComponent(abs)}`)
   })
 
   // Wiki overview & pages
@@ -696,30 +654,26 @@ function registerIpcHandlers(): void {
       relPath: string,
       payload: { rawContent?: string; frontmatter?: Record<string, unknown>; body?: string; fromCrepe?: boolean }
     ) => {
-      assertNoActiveAiExecute()
-      return globalWriteQueue.run(async () => {
-        const ws = getActiveWorkspace()
+      return queueWorkspaceWrite(async (ws) => {
         const realRoot = resolveRealOrLexical(ws.path)
         const abs = assertMaintenanceWritable(realRoot, relPath)
-        rawWatcher.suppressPath(normalizeRelPath(path.relative(realRoot, abs)))
+        updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(normalizeRelPath(path.relative(realRoot, abs))))
         return saveWikiPage(stateDir, ws.id, ws.path, relPath, payload)
       })
     }
   )
   ipcMain.handle('wiki:archivePage', (_e, relPath: string) => {
-    assertNoActiveAiExecute()
-    return globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
+    return queueWorkspaceWrite(async (ws) => {
       const realRoot = resolveRealOrLexical(ws.path)
       const abs = assertMaintenanceWritable(realRoot, relPath)
-      rawWatcher.suppressPath(normalizeRelPath(path.relative(realRoot, abs)))
-      rawWatcher.suppressPath('log.md')
+      updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(normalizeRelPath(path.relative(realRoot, abs))))
+      updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath('log.md'))
       return archiveWikiPage(stateDir, ws.id, ws.path, relPath)
     })
   })
   ipcMain.handle('wiki:searchBM25', (_e, query: string) => searchVaultBM25(getActiveWorkspace().path, query))
   ipcMain.handle('wiki:manualGitCommit', (_e, message: string) =>
-    manualGitCommit(getActiveWorkspace().path, message)
+    queueWorkspaceWrite((ws) => manualGitCommit(ws.path, message))
   )
 
   // Health & Index sync
@@ -728,22 +682,18 @@ function registerIpcHandlers(): void {
   )
   ipcMain.handle('index:preview', () => previewIndexSync(getActiveWorkspace().path))
   ipcMain.handle('index:apply', () => {
-    assertNoActiveAiExecute()
-    return globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
-      rawWatcher.suppressPath('index.md')
-      rawWatcher.suppressPath('log.md')
-      return applyIndexSync(stateDir, ws.id, ws.path, settings.ignoredRawDirs)
+    return queueWorkspaceWrite(async (ws) => {
+      updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath('index.md'))
+      updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath('log.md'))
+      return applyIndexSync(stateDir, ws.id, ws.path, settings.ignoredRawDirs, settings.language)
     })
   })
 
   // Logs (log.md)
   ipcMain.handle('log:list', () => getLogDocument(getActiveWorkspace().path))
   ipcMain.handle('log:append', (_e, input: AppendLogInput) => {
-    assertNoActiveAiExecute()
-    return globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
-      rawWatcher.suppressPath('log.md')
+    return queueWorkspaceWrite(async (ws) => {
+      updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath('log.md'))
       return appendManualLogEntry(stateDir, ws.id, ws.path, input)
     })
   })
@@ -765,8 +715,7 @@ function registerIpcHandlers(): void {
       content: string,
       opts?: { fromCrepe?: boolean; frontmatter?: Record<string, unknown>; createOnly?: boolean }
     ) =>
-      globalWriteQueue.run(async () => {
-        const ws = getActiveWorkspace()
+      queueWorkspaceWrite(async (ws) => {
         const realRoot = resolveRealOrLexical(ws.path)
         const abs = assertRawMarkdownPath(realRoot, relPath, settings.ignoredRawDirs)
         const cleanRel = normalizeRelPath(path.relative(realRoot, abs))
@@ -781,16 +730,15 @@ function registerIpcHandlers(): void {
             opts.frontmatter && Object.keys(opts.frontmatter).length > 0 ? opts.frontmatter : null
           finalContent = fm ? serializeMarkdownDoc(fm, restoredBody) : restoredBody
         }
-        rawWatcher.suppressPath(cleanRel)
+        updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(cleanRel))
         const writtenRel = writeRawMarkdownFile(ws.path, cleanRel, finalContent, settings.ignoredRawDirs)
-        rawWatcher.ensureRawWatcher()
-        rawWatcher.enqueue(writtenRel, existed ? 'modified' : 'added')
+        updateWorkspaceWatcher(ws, () => rawWatcher.ensureRawWatcher())
+        updateWorkspaceWatcher(ws, () => rawWatcher.enqueue(writtenRel, existed ? 'modified' : 'added'))
         return readRawFileDetail(stateDir, ws.id, ws.path, writtenRel, settings.ignoredRawDirs)
       })
   )
   ipcMain.handle('raw:uploadFiles', (_e, targetDirRel: string, sourcePaths: string[]) =>
-    globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
+    queueWorkspaceWrite(async (ws) => {
       const realRoot = resolveRealOrLexical(ws.path)
       const cleanDir = normalizeRelPath(targetDirRel || 'raw').replace(/\/+$/, '')
       const baseDir = cleanDir === 'raw' || cleanDir.startsWith('raw/') ? cleanDir : `raw/${cleanDir}`
@@ -802,22 +750,23 @@ function registerIpcHandlers(): void {
         if (!src.toLowerCase().endsWith('.md')) {
           throw new Error(translate(settings.language, 'main.err.rawUnsupportedExt', { name: path.basename(src) }))
         }
-        const targetRel = `${baseDir}/${path.basename(src)}`
+        const targetRel = resolveUniqueRawMarkdownRel(ws.path, baseDir, path.basename(src), settings.ignoredRawDirs)
         const targetAbs = assertRawMarkdownPath(realRoot, targetRel, settings.ignoredRawDirs)
         const normTargetRel = normalizeRelPath(path.relative(realRoot, targetAbs))
         const content = fs.readFileSync(src, 'utf-8')
         const existed = fs.existsSync(targetAbs)
-        rawWatcher.suppressPath(normTargetRel)
+        updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(normTargetRel))
         const written = writeRawMarkdownFile(ws.path, normTargetRel, content, settings.ignoredRawDirs)
-        rawWatcher.ensureRawWatcher()
-        rawWatcher.enqueue(written, existed ? 'modified' : 'added')
+        updateWorkspaceWatcher(ws, () => rawWatcher.ensureRawWatcher())
+        updateWorkspaceWatcher(ws, () => rawWatcher.enqueue(written, existed ? 'modified' : 'added'))
         uploaded.push(written)
       }
       return uploaded
     })
   )
   const renderWebPageInHiddenWindow = async (targetUrl: string): Promise<string> => {
-    const safeUrl = await assertSafePublicUrl(targetUrl, settings.language)
+    const lang = settings.language
+    const safeUrl = await assertSafePublicUrl(targetUrl, lang)
     const win = new BrowserWindow({
       show: false,
       width: 1280,
@@ -826,21 +775,51 @@ function registerIpcHandlers(): void {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        partition: 'ingest-ephemeral'
+        partition: `ingest-${randomUUID()}`
       }
     })
+    const ingestSession = win.webContents.session
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    win.webContents.on('will-navigate', (ev, navUrl) => {
+    ingestSession.setPermissionRequestHandler((_contents, _permission, reply) => reply(false))
+    ingestSession.setPermissionCheckHandler(() => false)
+    ingestSession.on('will-download', (event) => event.preventDefault())
+    const browserAbort = new AbortController()
+    const requestedHosts = new Set<string>()
+    win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
+    ingestSession.webRequest.onBeforeRequest((details, reply) => {
       try {
-        const u = new URL(navUrl)
-        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-          ev.preventDefault()
-        }
+        const url = parsePublicHttpUrl(details.url, lang)
+        requestedHosts.add(url.hostname)
+        reply({ cancel: requestedHosts.size > 100 })
       } catch {
-        ev.preventDefault()
+        reply({ cancel: true })
       }
     })
+
+    const handleWebRequest = async (request: Request): Promise<Response> => {
+      if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 })
+      try {
+        const headers = new Headers()
+        for (const name of ['accept', 'accept-language', 'origin', 'range', 'referer', 'user-agent']) {
+          const value = request.headers.get(name)
+          if (value) headers.set(name, value)
+        }
+        return await fetchPublicHttpResponse(request.url, {
+          method: request.method,
+          signal: AbortSignal.any([request.signal, browserAbort.signal]),
+          headers
+        }, lang)
+      } catch {
+        return new Response(null, { status: 502 })
+      }
+    }
+
+    const intercepted: string[] = []
     try {
+      for (const scheme of ['http', 'https']) {
+        ingestSession.protocol.handle(scheme, handleWebRequest)
+        intercepted.push(scheme)
+      }
       await new Promise<void>((resolve, reject) => {
         let settled = false
         let renderWaitTimer: ReturnType<typeof setTimeout> | null = null
@@ -866,23 +845,46 @@ function registerIpcHandlers(): void {
         const loadTimer = setTimeout(() => {
           finishReject(new Error(translate(settings.language, 'main.err.ingestFetchTimeout')))
         }, 15_000)
-        win.webContents.once('did-finish-load', () => {
-          renderWaitTimer = setTimeout(finishResolve, 1200)
-        })
-        win.webContents.on('did-fail-load', (_ev, errorCode, desc, _validatedUrl, isMainFrame) => {
-          if (!isMainFrame || errorCode === -3) return
-          finishReject(new Error(desc || 'Load failed'))
-        })
-        void win.loadURL(safeUrl.toString()).catch((err) => {
-          finishReject(err instanceof Error ? err : new Error(String(err)))
-        })
+        let redirects = 0
+        let navigation = 0
+        const load = (safe: URL, sequence: number) => {
+          if (settled || sequence !== navigation || win.isDestroyed()) return
+          void win.loadURL(safe.toString()).then(() => {
+            if (settled || sequence !== navigation) return
+            renderWaitTimer = setTimeout(finishResolve, 1200)
+          }).catch((err: unknown) => {
+            if (sequence === navigation) finishReject(err instanceof Error ? err : new Error(String(err)))
+          })
+        }
+        const navigate = (event: Electron.Event, url: string, isMainFrame = true) => {
+          event.preventDefault()
+          if (!isMainFrame || settled) return
+          const sequence = ++navigation
+          if (renderWaitTimer) clearTimeout(renderWaitTimer)
+          if (++redirects > 5) {
+            finishReject(new Error(translate(lang, 'main.err.ingestTooManyRedirects')))
+            return
+          }
+          void assertSafePublicUrl(url, lang).then(
+            (next) => load(next, sequence),
+            (err: Error) => { if (sequence === navigation) finishReject(err) }
+          )
+        }
+        win.webContents.on('will-navigate', (event, url) => navigate(event, url))
+        win.webContents.on('will-redirect', (event, url, _inPlace, isMainFrame) => navigate(event, url, isMainFrame))
+        load(safeUrl, navigation)
+
       })
       const html = await win.webContents.executeJavaScript('document.documentElement.outerHTML', true)
       return typeof html === 'string' ? html : ''
     } finally {
+      browserAbort.abort()
       if (!win.isDestroyed()) {
         win.destroy()
       }
+      for (const scheme of intercepted) ingestSession.protocol.unhandle(scheme)
+      ingestSession.webRequest.onBeforeRequest(null)
+      await ingestSession.clearStorageData().catch((err) => console.warn('[ingest] Could not clear session:', err))
     }
   }
 
@@ -898,8 +900,7 @@ function registerIpcHandlers(): void {
   )
 
   ipcMain.handle('raw:commitIngest', (_e, input: RawIngestCommitInput) =>
-    globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
+    queueWorkspaceWrite(async (ws) => {
       const targetRel = resolveUniqueRawMarkdownRel(
         ws.path,
         input.targetDirRel || 'raw/uploads',
@@ -909,7 +910,7 @@ function registerIpcHandlers(): void {
       let attachmentRelPath: string | undefined
       let finalMarkdown = input.markdown
       if (input.sourceFilePath) {
-        attachmentRelPath = archiveRawAttachment(ws.path, input.sourceFilePath)
+        attachmentRelPath = archiveRawAttachment(ws.path, input.sourceFilePath, settings.language)
         const parsed = parseMarkdownDoc(finalMarkdown)
         const nextFm = {
           ...parsed.frontmatter,
@@ -917,7 +918,7 @@ function registerIpcHandlers(): void {
         }
         finalMarkdown = serializeMarkdownDoc(nextFm, parsed.body)
       }
-      rawWatcher.suppressPath(targetRel)
+      updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(targetRel))
       let writtenRel: string
       try {
         writtenRel = writeRawMarkdownFile(ws.path, targetRel, finalMarkdown, settings.ignoredRawDirs)
@@ -932,16 +933,15 @@ function registerIpcHandlers(): void {
         }
         throw err
       }
-      rawWatcher.ensureRawWatcher()
-      rawWatcher.enqueue(writtenRel, 'added')
+      updateWorkspaceWatcher(ws, () => rawWatcher.ensureRawWatcher())
+      updateWorkspaceWatcher(ws, () => rawWatcher.enqueue(writtenRel, 'added'))
       const detail = readRawFileDetail(stateDir, ws.id, ws.path, writtenRel, settings.ignoredRawDirs)
       return { detail, ...(attachmentRelPath ? { attachmentRelPath } : {}) }
     })
   )
 
   ipcMain.handle('raw:importFilesBatch', (_e, targetDirRel: string, sourcePaths: string[]) =>
-    globalWriteQueue.run(async (): Promise<RawBatchImportResult> => {
-      const ws = getActiveWorkspace()
+    queueWorkspaceWrite(async (ws): Promise<RawBatchImportResult> => {
       const items: RawBatchImportItemResult[] = []
       let successCount = 0
       let warningCount = 0
@@ -961,15 +961,15 @@ function registerIpcHandlers(): void {
               settings.ignoredRawDirs
             )
             const content = fs.readFileSync(src, 'utf-8')
-            rawWatcher.suppressPath(targetRel)
+            updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(targetRel))
             const written = writeRawMarkdownFile(ws.path, targetRel, content, settings.ignoredRawDirs)
-            rawWatcher.ensureRawWatcher()
-            rawWatcher.enqueue(written, 'added')
+            updateWorkspaceWatcher(ws, () => rawWatcher.ensureRawWatcher())
+            updateWorkspaceWatcher(ws, () => rawWatcher.enqueue(written, 'added'))
             successCount++
             items.push({ sourcePath: src, sourceName, status: 'ok', relPath: written })
           } else if (isSupportedIngestFile(src)) {
             const preview = await convertLocalFileToMarkdown(src, settings.language)
-            const attachmentRelPath = archiveRawAttachment(ws.path, src)
+            const attachmentRelPath = archiveRawAttachment(ws.path, src, settings.language)
             const parsed = parseMarkdownDoc(preview.markdown)
             const finalMarkdown = serializeMarkdownDoc(
               { ...parsed.frontmatter, attachment: attachmentRelPath },
@@ -981,10 +981,10 @@ function registerIpcHandlers(): void {
               preview.suggestedFileName,
               settings.ignoredRawDirs
             )
-            rawWatcher.suppressPath(targetRel)
+            updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(targetRel))
             const written = writeRawMarkdownFile(ws.path, targetRel, finalMarkdown, settings.ignoredRawDirs)
-            rawWatcher.ensureRawWatcher()
-            rawWatcher.enqueue(written, 'added')
+            updateWorkspaceWatcher(ws, () => rawWatcher.ensureRawWatcher())
+            updateWorkspaceWatcher(ws, () => rawWatcher.enqueue(written, 'added'))
             const hasWarn = preview.warnings.length > 0
             if (hasWarn) warningCount++
             else successCount++
@@ -1030,14 +1030,13 @@ function registerIpcHandlers(): void {
     previewRawDeleteImpact(getActiveWorkspace().path, relPath, settings.ignoredRawDirs)
   )
   ipcMain.handle('raw:deleteFile', (_e, relPath: string, opts?: { deleteAttachment?: boolean }) =>
-    globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
+    queueWorkspaceWrite(async (ws) => {
       const realRoot = resolveRealOrLexical(ws.path)
       const abs = assertRawMarkdownPath(realRoot, relPath, settings.ignoredRawDirs)
       const cleanRel = normalizeRelPath(path.relative(realRoot, abs))
-      rawWatcher.suppressPath(cleanRel)
+      updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(cleanRel))
       const item = deleteRawFileToTrash(stateDir, ws.id, ws.path, cleanRel, settings.ignoredRawDirs, opts)
-      rawWatcher.enqueue(item.originalRelPath, 'deleted')
+      updateWorkspaceWatcher(ws, () => rawWatcher.enqueue(item.originalRelPath, 'deleted'))
       return item
     })
   )
@@ -1065,13 +1064,11 @@ function registerIpcHandlers(): void {
     return listSnapshots(stateDir, ws.id)
   })
   ipcMain.handle('backup:restoreSnapshot', (_e, snapshotId: string) => {
-    assertNoActiveAiExecute()
-    return globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
+    return queueWorkspaceWrite(async (ws) => {
       const snap = listSnapshots(stateDir, ws.id).find((s) => s.id === snapshotId)
       if (snap) {
-        for (const f of snap.files) rawWatcher.suppressPath(f)
-        for (const f of snap.createdFiles ?? []) rawWatcher.suppressPath(f)
+        for (const f of snap.files) updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(f))
+        for (const f of snap.createdFiles ?? []) updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(f))
       }
       const res = restoreSnapshot(stateDir, ws.id, ws.path, snapshotId)
       openCodeManager.markSnapshotRolledBack(snapshotId)
@@ -1083,22 +1080,23 @@ function registerIpcHandlers(): void {
     return listTrash(stateDir, ws.id)
   })
   ipcMain.handle('backup:restoreTrash', (_e, trashId: string) =>
-    globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
+    queueWorkspaceWrite(async (ws) => {
       const peek = peekTrashItem(stateDir, ws.id, trashId)
       if (peek?.originalRelPath) {
-        rawWatcher.suppressPath(peek.originalRelPath)
+        updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(peek.originalRelPath))
       }
       const item = restoreDeletedRawFile(stateDir, ws.id, ws.path, trashId, settings.ignoredRawDirs)
-      rawWatcher.suppressPath(item.originalRelPath)
-      rawWatcher.ensureRawWatcher()
-      rawWatcher.enqueue(item.originalRelPath, 'added')
+      updateWorkspaceWatcher(ws, () => rawWatcher.suppressPath(item.originalRelPath))
+      updateWorkspaceWatcher(ws, () => rawWatcher.ensureRawWatcher())
+      updateWorkspaceWatcher(ws, () => rawWatcher.enqueue(item.originalRelPath, 'added'))
       return item
     })
   )
-  ipcMain.handle('backup:emptyTrash', () =>
-    globalWriteQueue.run(async () => {
-      const ws = getActiveWorkspace()
+  ipcMain.handle('backup:emptyTrash', (_e, workspaceId?: string) =>
+    queueWorkspaceWrite(async (ws) => {
+      if (workspaceId !== undefined && workspaceId !== ws.id) {
+        throw new Error(translate(settings.language, 'main.err.workspaceNotFound'))
+      }
       return emptyTrash(stateDir, ws.id)
     })
   )
@@ -1158,13 +1156,19 @@ function registerIpcHandlers(): void {
     openCodeManager.deleteCustomTask(taskId)
   )
   ipcMain.handle('opencode:listRuns', () => openCodeManager.listRuns())
-  ipcMain.handle('opencode:clearRuns', () => openCodeManager.clearRuns())
+  ipcMain.handle('opencode:clearRuns', (_e, workspaceId?: string) => openCodeManager.clearRuns(workspaceId))
   ipcMain.handle('opencode:runTask', async (_e, input: RunOpenCodeTaskInput) => {
+    assertNoActiveAiExecute()
     const ws = getActiveWorkspace()
-    if (input.phase === 'execute') {
+    if (input.phase !== 'execute') return openCodeManager.runTask(ws.path, input, ws.id)
+    const releaseReservation = openCodeManager.beginExecuteReservation()
+    try {
       await globalWriteQueue.run(async () => undefined)
+      if (isQuitting) throw new Error(translate(settings.language, 'ocManager.binaryBusy'))
+      return await openCodeManager.runTask(ws.path, input, ws.id)
+    } finally {
+      releaseReservation()
     }
-    return openCodeManager.runTask(ws.path, input, ws.id)
   })
   ipcMain.handle('opencode:cancelRun', (_e, runId: string) => openCodeManager.cancelRun(runId))
   ipcMain.handle('opencode:checkUpdate', () => openCodeManager.checkLatestRelease())
@@ -1220,8 +1224,15 @@ app.on('before-quit', (event) => {
     }
     hasUnsavedEditorChanges = false
   }
+  if (openCodeManager.hasActiveRuns()) {
+    event.preventDefault()
+    if (!isQuitting) {
+      isQuitting = true
+      void openCodeManager.cancelAllRunsAndWait().finally(() => app.quit())
+    }
+    return
+  }
   isQuitting = true
-  openCodeManager.cancelAllRuns()
   void rawWatcher.stop()
   refreshTrayMenu = null
   if (tray && !tray.isDestroyed()) {

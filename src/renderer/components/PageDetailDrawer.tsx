@@ -50,7 +50,7 @@ export const PageDetailDrawer: React.FC<PageDetailDrawerProps> = ({
                 className="text-[11px] px-1.5 py-0.5 rounded mono"
                 style={{ backgroundColor: 'var(--accent-blue-soft)', color: 'var(--accent-blue)' }}
               >
-                {page.archived ? `${page.type} · archived` : page.type}
+                {page.archived ? `${page.type} · ${t('app.archivedStatus')}` : page.type}
               </span>
             </div>
             <div className="text-xs mono mt-1 truncate" style={{ color: 'var(--text-faint)' }}>

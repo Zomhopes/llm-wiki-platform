@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createTwoFilesPatch } from 'diff'
-import { resolveRealOrLexical } from './safety'
+import { normalizeRelPath, pathCompareKey, resolveRealOrLexical } from './safety'
 import { parseProposalReport } from '@shared/opencode-proposal'
 import { translate, type AppLanguage } from '@shared/i18n'
 import type {
@@ -19,6 +19,7 @@ const ANSI_ESCAPE_RE =
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.obsidian', '.trash', 'raw'])
 const MAX_SNAPSHOT_FILE_BYTES = 512 * 1024
 const MAX_SNAPSHOT_FILES = 2000
+const MAX_DISPLAY_SNAPSHOT_BYTES = 32 * 1024 * 1024
 const MAX_DIFF_CHARS = 64 * 1024
 const MAX_FILE_CHANGES = 50
 const MAX_STEPS = 200
@@ -439,7 +440,7 @@ export class OpenCodeJsonStreamParser {
     let errorMessage = this.errorMessage
     if (isFailed && !errorMessage) {
       const rawErr = this.stderrLines.join('\n').trim() || fallbackText
-      errorMessage = formatFriendlyError(rawErr)
+      errorMessage = formatFriendlyError(rawErr, this.language)
     }
 
     return {
@@ -453,88 +454,91 @@ export class OpenCodeJsonStreamParser {
   }
 }
 
-function collectMaintenanceFiles(vaultRoot: string): { relPath: string; absPath: string; mtimeMs: number; size: number }[] {
-  if (!vaultRoot || !fs.existsSync(vaultRoot)) return []
+interface MaintenanceFile {
+  relPath: string
+  absPath: string
+  mtimeMs: number
+  size: number
+  mode: number
+}
+
+function collectMaintenanceFiles(vaultRoot: string, rejectLinks = false): MaintenanceFile[] {
   const realRoot = resolveRealOrLexical(vaultRoot)
-  const items: { relPath: string; absPath: string; mtimeMs: number; size: number }[] = []
-
-  // 1. Root maintenance files
-  for (const name of MAINTENANCE_ROOT_FILES) {
-    const abs = path.join(realRoot, name)
-    try {
-      const stat = fs.lstatSync(abs)
-      if (stat.isFile() && stat.size <= MAX_SNAPSHOT_FILE_BYTES) {
-        items.push({ relPath: name, absPath: abs, mtimeMs: stat.mtimeMs, size: stat.size })
-      }
-    } catch {
-      // ignore missing root file
+  const items: MaintenanceFile[] = []
+  const addFile = (absPath: string) => {
+    const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+    if (stat?.isSymbolicLink() && rejectLinks) throw new Error('Cannot back up linked maintenance path ' + absPath)
+    if (stat?.isFile()) {
+      items.push({
+        relPath: normalizeRelPath(path.relative(realRoot, absPath)),
+        absPath, mtimeMs: stat.mtimeMs, size: stat.size, mode: stat.mode & 0o777
+      })
     }
   }
-
-  // 2. wiki/ subtree (sorted deterministically)
-  const wikiRoot = path.join(realRoot, 'wiki')
-  const walk = (dir: string) => {
-    if (items.length >= MAX_SNAPSHOT_FILES) return
-    let entries: fs.Dirent[]
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name))
-    for (const entry of entries) {
-      if (items.length >= MAX_SNAPSHOT_FILES) break
-      const name = entry.name
-      if (name.startsWith('.')) continue
-      if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(name.toLowerCase())) continue
-        walk(path.join(dir, name))
-      } else if (entry.isFile() && name.toLowerCase().endsWith('.md')) {
-        const abs = path.join(dir, name)
-        try {
-          const stat = fs.statSync(abs)
-          if (stat.size > MAX_SNAPSHOT_FILE_BYTES) continue
-          const rel = path.relative(realRoot, abs).split(path.sep).join('/')
-          items.push({ relPath: rel, absPath: abs, mtimeMs: stat.mtimeMs, size: stat.size })
-        } catch {
-          // ignore unreadable
-        }
+  const walk = (dir: string, markdownOnly: boolean) => {
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false })
+    if (stat?.isSymbolicLink() && rejectLinks) throw new Error('Cannot back up linked maintenance directory ' + dir)
+    if (!stat?.isDirectory()) return
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue
+      const abs = path.join(dir, entry.name)
+      if (entry.isSymbolicLink() && rejectLinks) throw new Error('Cannot back up linked maintenance path ' + abs)
+      if (entry.isDirectory() && !SKIP_DIRS.has(entry.name.toLowerCase())) {
+        walk(abs, markdownOnly)
+      } else if (entry.isFile() && (!markdownOnly || /\.md$/i.test(entry.name))) {
+        addFile(abs)
       }
     }
   }
 
-  if (fs.existsSync(wikiRoot)) {
-    walk(wikiRoot)
-  }
+  // Confirm the root was readable, even if the maintenance directories were empty.
+  fs.statSync(realRoot)
+  for (const name of MAINTENANCE_ROOT_FILES) addFile(path.join(realRoot, name))
+  walk(path.join(realRoot, 'wiki'), true)
+  walk(path.join(realRoot, 'scripts'), false)
   return items.sort((a, b) => a.relPath.localeCompare(b.relPath))
 }
 
-export function captureVaultTextSnapshot(vaultRoot: string): Map<string, string> {
-  const result = new Map<string, string>()
-  for (const f of collectMaintenanceFiles(vaultRoot)) {
-    try {
-      result.set(f.relPath, fs.readFileSync(f.absPath, 'utf-8'))
-    } catch {
-      // skip unreadable
-    }
+type DisplaySnapshot<T> = Map<string, T> & { existingPaths?: Map<string, MaintenanceFile> }
+
+export function captureVaultTextSnapshot(vaultRoot: string): DisplaySnapshot<string> {
+  const snapshot = captureVaultMetaSnapshot(vaultRoot)
+  const text: DisplaySnapshot<string> = new Map([...snapshot].map(([rel, entry]) => [rel, entry.content]))
+  text.existingPaths = snapshot.existingPaths
+  return text
+}
+
+export function captureVaultMetaSnapshot(vaultRoot: string): DisplaySnapshot<VaultTextSnapshotEntry> {
+  const result: DisplaySnapshot<VaultTextSnapshotEntry> = new Map()
+  const files = collectMaintenanceFiles(vaultRoot)
+  result.existingPaths = new Map(files.map((file) => [pathCompareKey(file.relPath), file]))
+  let remainingBytes = MAX_DISPLAY_SNAPSHOT_BYTES
+  for (const file of files) {
+    if (result.size >= MAX_SNAPSHOT_FILES) break
+    if (file.size > MAX_SNAPSHOT_FILE_BYTES || file.size > remainingBytes) continue
+    const content = fs.readFileSync(file.absPath)
+    if (content.length > remainingBytes || content.length > MAX_SNAPSHOT_FILE_BYTES) continue
+    remainingBytes -= content.length
+    result.set(file.relPath, { content: content.toString('utf8'), mtimeMs: file.mtimeMs, size: file.size })
   }
   return result
 }
 
-export function captureVaultMetaSnapshot(vaultRoot: string): Map<string, VaultTextSnapshotEntry> {
-  const result = new Map<string, VaultTextSnapshotEntry>()
-  for (const f of collectMaintenanceFiles(vaultRoot)) {
-    try {
-      result.set(f.relPath, {
-        content: fs.readFileSync(f.absPath, 'utf-8'),
-        mtimeMs: f.mtimeMs,
-        size: f.size
-      })
-    } catch {
-      // skip unreadable
-    }
+type BackupBaseline = Map<string, MaintenanceFile & { content: Buffer }>
+
+export function captureMaintenanceBackupBaseline(vaultRoot: string): BackupBaseline {
+  const files = collectMaintenanceFiles(vaultRoot, true)
+  const maxBytes = 256 * 1024 * 1024
+  let remainingBytes = maxBytes
+  const baseline: BackupBaseline = new Map()
+  for (const file of files) {
+    if (file.size > remainingBytes) throw new Error(`Backup baseline exceeds ${maxBytes} bytes`)
+    const content = fs.readFileSync(file.absPath)
+    remainingBytes -= content.length
+    if (remainingBytes < 0) throw new Error(`Backup baseline exceeds ${maxBytes} bytes`)
+    baseline.set(pathCompareKey(file.relPath), { ...file, content })
   }
-  return result
+  return baseline
 }
 
 function buildWholeFileDiff(relPath: string, text: string, kind: 'added' | 'deleted'): string {
@@ -570,26 +574,31 @@ function truncateDiff(diffText: string, maxChars = MAX_DIFF_CHARS): string {
 }
 
 export function diffVaultSnapshots(
-  before: Map<string, string> | Map<string, VaultTextSnapshotEntry>,
+  before: DisplaySnapshot<string> | DisplaySnapshot<VaultTextSnapshotEntry>,
   vaultRoot: string
 ): OpenCodeFileChange[] {
   const afterMeta = collectMaintenanceFiles(vaultRoot)
-  const afterMap = new Map(afterMeta.map((f) => [f.relPath, f]))
-  const allPaths = Array.from(new Set([...before.keys(), ...afterMap.keys()])).sort()
+  const afterMap = new Map(afterMeta.map((file) => [pathCompareKey(file.relPath), file]))
+  const beforeEntries = new Map([...before].map(([rel, entry]) => [pathCompareKey(rel), { rel, entry }]))
+  const paths = [...new Set([...beforeEntries.keys(), ...(before.existingPaths?.keys() ?? []), ...afterMap.keys()])].sort()
   const changes: OpenCodeFileChange[] = []
   let totalDiffChars = 0
 
-  for (const relPath of allPaths) {
+  for (const key of paths) {
     if (changes.length >= MAX_FILE_CHANGES) break
-    const prevRaw = before.get(relPath)
-    const afterFile = afterMap.get(relPath)
-
-    const prevContent =
-      prevRaw === undefined ? undefined : typeof prevRaw === 'string' ? prevRaw : prevRaw.content
-    const prevMeta = prevRaw !== undefined && typeof prevRaw !== 'string' ? prevRaw : null
-
-    // Fast path: unchanged mtime & size
-    if (prevMeta && afterFile && prevMeta.mtimeMs === afterFile.mtimeMs && prevMeta.size === afterFile.size) {
+    const entry = beforeEntries.get(key)
+    const prevRaw = entry?.entry
+    const afterFile = afterMap.get(key)
+    const original = before.existingPaths?.get(key)
+    const relPath = afterFile?.relPath ?? original?.relPath ?? entry?.rel
+    if (!relPath) continue
+    const prevContent = typeof prevRaw === 'string' ? prevRaw : prevRaw?.content
+    const prevMeta = original ?? (typeof prevRaw === 'string' ? undefined : prevRaw)
+    if (prevMeta && afterFile && prevMeta.mtimeMs === afterFile.mtimeMs && prevMeta.size === afterFile.size &&
+      (!original || original.mode === afterFile.mode)) continue
+    if ((afterFile && afterFile.size > MAX_SNAPSHOT_FILE_BYTES) || (original && prevContent === undefined)) {
+      const kind = !afterFile ? 'deleted' : original || entry ? 'modified' : 'added'
+      changes.push({ relPath, kind, additions: 0, deletions: 0, unifiedDiff: '' })
       continue
     }
 
@@ -653,10 +662,23 @@ export function diffVaultSnapshots(
 }
 
 export function collectMaintenanceSnapshotDelta(
-  before: Map<string, string> | Map<string, VaultTextSnapshotEntry>,
-  vaultRoot: string
-): { modifiedOrDeleted: { relPath: string; content: string }[]; added: string[] } {
-  const afterMeta = collectMaintenanceFiles(vaultRoot)
+  before: DisplaySnapshot<string> | DisplaySnapshot<VaultTextSnapshotEntry>,
+  vaultRoot: string,
+  fullBaseline?: BackupBaseline
+): { modifiedOrDeleted: { relPath: string; content: string | Buffer; mode?: number }[]; added: string[] } {
+  if (fullBaseline) {
+    const afterFiles = collectMaintenanceFiles(vaultRoot, true)
+    const after = new Map(afterFiles.map((file) => [pathCompareKey(file.relPath), file]))
+    const modifiedOrDeleted = [...fullBaseline].flatMap(([key, original]) => {
+      const current = after.get(key)
+      if (current && current.mode === original.mode && current.size === original.size &&
+        fs.readFileSync(current.absPath).equals(original.content)) return []
+      return [{ relPath: current?.relPath ?? original.relPath, content: original.content, mode: original.mode }]
+    })
+    const added = afterFiles.filter((file) => !fullBaseline.has(pathCompareKey(file.relPath))).map((file) => file.relPath)
+    return { modifiedOrDeleted, added }
+  }
+  const afterMeta = collectMaintenanceFiles(vaultRoot).filter((file) => file.size <= MAX_SNAPSHOT_FILE_BYTES).slice(0, MAX_SNAPSHOT_FILES)
   const afterMap = new Map(afterMeta.map((f) => [f.relPath, f]))
   const allPaths = Array.from(new Set([...before.keys(), ...afterMap.keys()])).sort()
 
@@ -676,7 +698,7 @@ export function collectMaintenanceSnapshotDelta(
     }
 
     if (prevContent === undefined && afterFile) {
-      added.push(relPath)
+      if (!before.existingPaths?.has(pathCompareKey(relPath))) added.push(relPath)
       continue
     }
 

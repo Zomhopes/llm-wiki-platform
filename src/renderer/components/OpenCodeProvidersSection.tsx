@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   OpenCodeApiStyle,
   OpenCodeConfigData,
@@ -47,7 +47,8 @@ export const OpenCodeProvidersSection: React.FC<OpenCodeProvidersSectionProps> =
   const [saving, setSaving] = useState(false)
 
   // Model detection state
-  const [detecting, setDetecting] = useState(false)
+  const [detectingProviderId, setDetectingProviderId] = useState<string | null>(null)
+  const detectSeqRef = useRef(0)
   const [detectResult, setDetectResult] = useState<OpenCodeModelDetectResult | null>(null)
   const [modelFilter, setModelFilter] = useState('')
 
@@ -97,10 +98,17 @@ export const OpenCodeProvidersSection: React.FC<OpenCodeProvidersSectionProps> =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProvider?.id, selectedProvider?.apiKey, selectedProvider?.baseURL])
 
+  const providerId = selectedProvider?.id
+  const providerIdRef = useRef(providerId)
+  providerIdRef.current = providerId
+  const detecting = detectingProviderId === providerId
+
   useEffect(() => {
     setDetectResult(null)
     setModelFilter('')
-  }, [selectedProvider?.id])
+    setDetectingProviderId(null)
+    return () => { ++detectSeqRef.current }
+  }, [providerId, apiKeyInput, baseURLInput])
 
   const configuredCount = useMemo(
     () => providers.filter((p) => p.configured).length,
@@ -165,7 +173,10 @@ export const OpenCodeProvidersSection: React.FC<OpenCodeProvidersSectionProps> =
 
   const handleDetectModels = async () => {
     if (!selectedProvider) return
-    setDetecting(true)
+    const seq = ++detectSeqRef.current
+    const id = selectedProvider.id
+    const current = () => seq === detectSeqRef.current && id === providerIdRef.current
+    setDetectingProviderId(id)
     try {
       const res = await window.api.detectOpenCodeModels({
         providerId: selectedProvider.id,
@@ -174,6 +185,7 @@ export const OpenCodeProvidersSection: React.FC<OpenCodeProvidersSectionProps> =
         apiStyle: selectedProvider.apiStyle,
         isCustom: selectedProvider.isCustom
       })
+      if (!current()) return
       setDetectResult(res)
       if (res.ok) {
         onToast(t('providers.detectDone', { name: selectedProvider.name, count: res.models.length }))
@@ -181,9 +193,9 @@ export const OpenCodeProvidersSection: React.FC<OpenCodeProvidersSectionProps> =
         onToast(res.message)
       }
     } catch (e: unknown) {
-      onToast(t('providers.detectFailed', { error: e instanceof Error ? e.message : String(e) }))
+      if (current()) onToast(t('providers.detectFailed', { error: e instanceof Error ? e.message : String(e) }))
     } finally {
-      setDetecting(false)
+      if (seq === detectSeqRef.current) setDetectingProviderId(null)
     }
   }
 
@@ -209,7 +221,7 @@ export const OpenCodeProvidersSection: React.FC<OpenCodeProvidersSectionProps> =
     if (!selectedProvider) return
     try {
       // Ensure provider key is persisted if user hasn't clicked save yet
-      if (apiKeyInput.trim() && (apiKeyInput !== selectedProvider.apiKey || baseURLInput !== selectedProvider.baseURL)) {
+      if ((apiKeyInput.trim() || baseURLInput.trim()) && (apiKeyInput !== selectedProvider.apiKey || baseURLInput !== selectedProvider.baseURL)) {
         await window.api.saveOpenCodeProvider({
           id: selectedProvider.id,
           apiKey: apiKeyInput,

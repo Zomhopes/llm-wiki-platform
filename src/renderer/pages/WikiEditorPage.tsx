@@ -1,3 +1,4 @@
+import { stripFencedAndInlineCode } from '@shared/markdown-syntax'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { wrapReportPrompt } from '@shared/opencode-proposal'
 import type { DefaultEditorMode, WikiPageDetail, WikiPageSummary } from '@shared/types'
@@ -30,7 +31,7 @@ export const WikiEditorPage: React.FC<WikiEditorPageProps> = ({
   onDispatchOpenCodePrompt,
   onToast
 }) => {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const [filter, setFilter] = useState('')
   const [catFilter, setCatFilter] = useState<string>('all')
   const [detail, setDetail] = useState<WikiPageDetail | null>(null)
@@ -48,10 +49,10 @@ export const WikiEditorPage: React.FC<WikiEditorPageProps> = ({
 
   const loadPage = async (rel: string, forceReload = false) => {
     const seq = ++loadSeqRef.current
-    activeRelRef.current = rel
     try {
       const d = await window.api.readPage(rel)
       if (seq !== loadSeqRef.current) return
+      activeRelRef.current = rel
       setDetail(d)
       setExternalModified(false)
       if (forceReload) setReloadVersion((v) => v + 1)
@@ -65,6 +66,8 @@ export const WikiEditorPage: React.FC<WikiEditorPageProps> = ({
     const target = selectedRelPath ?? (detail ? null : pages[0]?.relPath)
     if (target && target !== activeRelRef.current) {
       void loadPage(target)
+    } else if (target) {
+      ++loadSeqRef.current
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedRelPath, pages])
@@ -91,7 +94,7 @@ export const WikiEditorPage: React.FC<WikiEditorPageProps> = ({
 
   const outline = useMemo(() => {
     if (!detail) return []
-    const clean = detail.body.replace(/```[\s\S]*?```/g, '')
+    const clean = stripFencedAndInlineCode(detail.body)
     return clean
       .split('\n')
       .map((line) => /^(#{1,4})\s+(.+)$/.exec(line.trim()))
@@ -203,7 +206,8 @@ export const WikiEditorPage: React.FC<WikiEditorPageProps> = ({
               onDispatchOpenCodePrompt(
                 t('app.refineTitle', { name: detail.name }),
                 wrapReportPrompt(
-                  `检查 ${detail.relPath} 的结构、正文表达、置信度标注与双向链接，提出精简的改进建议。`
+                  t('prompts.refinePage', { path: detail.relPath }),
+                  { language }
                 )
               )
             }

@@ -3,6 +3,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { maskCodeBlocks } from '@shared/markdown-syntax'
 import type { BackupSnapshot, TrashItem } from '@shared/types'
 import { buildAugmentedEnv } from './runtime-env'
 
@@ -10,11 +11,28 @@ const execFileAsync = promisify(execFile)
 const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32'
 let idSeq = 0
 
-function pathCompareKey(p: string): string {
+export function pathCompareKey(p: string): string {
   return CASE_INSENSITIVE_FS ? p.toLowerCase() : p
 }
 
+function renameReplacingFile(src: string, dst: string): void {
+  let waitMs = 15
+  for (;;) {
+    try {
+      fs.renameSync(src, dst)
+      return
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '') || waitMs > 60) throw err
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs)
+      waitMs *= 2
+    }
+  }
+}
+
 export function writeFileAtomic(filePath: string, content: string | Buffer, mode?: number): void {
+  mode ??= fs.statSync(filePath, { throwIfNoEntry: false })?.mode
+  if (mode !== undefined) mode &= 0o777
   const dir = path.dirname(filePath)
   fs.mkdirSync(dir, { recursive: true })
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`)
@@ -23,7 +41,7 @@ export function writeFileAtomic(filePath: string, content: string | Buffer, mode
     if (mode !== undefined && process.platform !== 'win32') {
       fs.chmodSync(tmpPath, mode)
     }
-    fs.renameSync(tmpPath, filePath)
+    renameReplacingFile(tmpPath, filePath)
   } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true })
@@ -46,13 +64,16 @@ export function moveFileSafe(src: string, dst: string): void {
       path.dirname(dst),
       `.${path.basename(dst)}.move.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
     )
+    let installed = false
     try {
+      if (fs.existsSync(dst)) throw new Error(`目标位置已存在同名文件：${path.basename(dst)}`)
       fs.copyFileSync(src, tmpDst)
-      fs.renameSync(tmpDst, dst)
+      renameReplacingFile(tmpDst, dst)
+      installed = true
       fs.unlinkSync(src)
     } catch (copyErr) {
       try {
-        if (fs.existsSync(tmpDst)) fs.rmSync(tmpDst, { force: true })
+        fs.rmSync(installed ? dst : tmpDst, { force: true })
       } catch {
         // ignore cleanup errors
       }
@@ -114,7 +135,7 @@ export function assertInsideVault(vaultRoot: string, relOrAbsPath: string): stri
   const candidateReal = resolveRealOrLexical(candidate)
   const rootKey = pathCompareKey(rootReal)
   const candKey = pathCompareKey(candidateReal)
-  if (candKey !== rootKey && !candKey.startsWith(rootKey + path.sep)) {
+  if (candKey !== rootKey && !candKey.startsWith((rootKey.endsWith(path.sep) ? rootKey : rootKey + path.sep))) {
     throw new Error(`权限拒绝：路径越出知识库根目录 (${relOrAbsPath})`)
   }
   return candidateReal
@@ -144,6 +165,16 @@ export function assertMaintenanceWritable(vaultRoot: string, relPath: string): s
     throw new Error(`权限拒绝：维护层不可写入该路径 (${norm})`)
   }
   return abs
+}
+
+function assertSnapshotTarget(vaultRoot: string, relPath: string): string {
+  const realRoot = resolveRealOrLexical(vaultRoot)
+  const relative = normalizeRelPath(relPath)
+  const dest = assertMaintenanceWritable(realRoot, relative)
+  if (pathCompareKey(normalizeRelPath(path.relative(realRoot, dest))) !== pathCompareKey(relative)) {
+    throw new Error('Snapshot path points to another file: ' + relative)
+  }
+  return dest
 }
 
 export const SYSTEM_IGNORED_RAW_DIRS = ['_attachments']
@@ -211,12 +242,22 @@ export function assertRawAttachmentPath(vaultRoot: string, relPath: string): str
   return abs
 }
 
+function getWorkspaceStateBase(stateDir: string, directory: string, vaultId: string): string {
+  const id = assertSafeEntryId(vaultId, '工作区 ID')
+  const base = assertInsideVault(stateDir, directory)
+  const workspaceBase = assertInsideVault(base, id)
+  if (pathCompareKey(workspaceBase) !== pathCompareKey(path.join(base, id))) {
+    throw new Error(`非法的工作区目录：${id}`)
+  }
+  return workspaceBase
+}
+
 function getBackupBase(stateDir: string, vaultId: string): string {
-  return path.join(stateDir, 'backups', vaultId)
+  return getWorkspaceStateBase(stateDir, 'backups', vaultId)
 }
 
 function getTrashBase(stateDir: string, vaultId: string): string {
-  return path.join(stateDir, 'trash', vaultId)
+  return getWorkspaceStateBase(stateDir, 'trash', vaultId)
 }
 
 export function createSnapshot(
@@ -235,69 +276,69 @@ export function createSnapshot(
     snapDir = path.join(baseDir, id)
   }
   const filesDir = path.join(snapDir, 'files')
-  fs.mkdirSync(filesDir, { recursive: true })
-
-  const realRoot = resolveRealOrLexical(vaultRoot)
-  const storedFiles: string[] = []
-  const uniquePaths = Array.from(new Set(relPaths.map(normalizeRelPath)))
-  for (const rel of uniquePaths) {
-    try {
-      const src = assertInsideVault(realRoot, rel)
+  try {
+    fs.mkdirSync(filesDir, { recursive: true })
+    const realRoot = resolveRealOrLexical(vaultRoot)
+    const storedFiles = new Map<string, string>()
+    for (const rel of relPaths.map(normalizeRelPath)) {
+      const src = assertMaintenanceWritable(realRoot, rel)
       const safeRel = normalizeRelPath(path.relative(realRoot, src))
-      if (!safeRel || safeRel.startsWith('..')) continue
-      if (fs.existsSync(src) && fs.lstatSync(src).isFile()) {
-        const dst = assertInsideVault(filesDir, safeRel)
-        fs.mkdirSync(path.dirname(dst), { recursive: true })
-        fs.copyFileSync(src, dst)
-        storedFiles.push(safeRel)
-      }
-    } catch {
-      // Skip paths outside vault or unreadable files
+      const key = pathCompareKey(safeRel)
+      if (storedFiles.has(key)) continue
+      const stat = fs.statSync(src, { throwIfNoEntry: false })
+      if (!stat) continue
+      if (!stat.isFile()) throw new Error(`无法备份非文件路径：${safeRel}`)
+      const dst = assertInsideVault(filesDir, safeRel)
+      fs.mkdirSync(path.dirname(dst), { recursive: true })
+      fs.copyFileSync(src, dst)
+      storedFiles.set(key, safeRel)
     }
+    const meta: BackupSnapshot = {
+      id,
+      createdAt: new Date().toISOString(),
+      reason,
+      status: 'pending',
+      files: [...storedFiles.values()]
+    }
+    writeFileAtomic(path.join(snapDir, 'meta.json'), JSON.stringify(meta, null, 2))
+    return meta
+  } catch (err) {
+    fs.rmSync(snapDir, { recursive: true, force: true })
+    throw err
   }
-
-  const meta: BackupSnapshot = {
-    id,
-    createdAt: new Date().toISOString(),
-    reason,
-    status: 'pending',
-    files: storedFiles
-  }
-  writeFileAtomic(path.join(snapDir, 'meta.json'), JSON.stringify(meta, null, 2))
-  return meta
 }
 
 export function createSnapshotFromBuffers(
   stateDir: string,
   vaultId: string,
   vaultRoot: string,
-  entries: { relPath: string; content: string }[],
+  entries: { relPath: string; content: string | Buffer; mode?: number }[],
   createdRelPaths: string[],
   reason: string,
   maxSnapshots = defaultMaxSnapshots
 ): BackupSnapshot {
   const realRoot = resolveRealOrLexical(vaultRoot)
-  const validatedEntries: { rel: string; content: string }[] = []
+  const validatedEntries: { rel: string; content: string | Buffer; mode?: number }[] = []
   const storedSet = new Set<string>()
 
   for (const entry of entries) {
-    const abs = assertMaintenanceWritable(realRoot, entry.relPath)
+    const abs = assertSnapshotTarget(realRoot, entry.relPath)
     const safeRel = normalizeRelPath(path.relative(realRoot, abs))
-    if (!safeRel || safeRel.startsWith('..') || storedSet.has(safeRel)) continue
-    validatedEntries.push({ rel: safeRel, content: entry.content })
-    storedSet.add(safeRel)
+    if (!safeRel || safeRel.startsWith('..') || storedSet.has(pathCompareKey(safeRel))) continue
+    validatedEntries.push({ rel: safeRel, content: entry.content, mode: entry.mode })
+    storedSet.add(pathCompareKey(safeRel))
   }
 
   const createdFiles: string[] = []
   const createdSet = new Set<string>()
   for (const rel of createdRelPaths) {
-    const abs = assertMaintenanceWritable(realRoot, rel)
+    const abs = assertSnapshotTarget(realRoot, rel)
     const safeRel = normalizeRelPath(path.relative(realRoot, abs))
-    if (!safeRel || safeRel.startsWith('..') || storedSet.has(safeRel) || createdSet.has(safeRel)) {
+    if (!safeRel || safeRel.startsWith('..') || storedSet.has(pathCompareKey(safeRel)) || createdSet.has(pathCompareKey(safeRel))) {
       continue
     }
     createdFiles.push(safeRel)
-    createdSet.add(safeRel)
+    createdSet.add(pathCompareKey(safeRel))
   }
 
   const baseDir = getBackupBase(stateDir, vaultId)
@@ -310,16 +351,17 @@ export function createSnapshotFromBuffers(
   }
   const filesDir = path.join(snapDir, 'files')
 
+  let meta: BackupSnapshot
   try {
     fs.mkdirSync(filesDir, { recursive: true })
     const storedFiles: string[] = []
     for (const item of validatedEntries) {
       const dst = assertInsideVault(filesDir, item.rel)
-      writeFileAtomic(dst, item.content)
+      writeFileAtomic(dst, item.content, item.mode)
       storedFiles.push(item.rel)
     }
 
-    const meta: BackupSnapshot = {
+    meta = {
       id,
       createdAt: new Date().toISOString(),
       reason,
@@ -328,8 +370,6 @@ export function createSnapshotFromBuffers(
       ...(createdFiles.length > 0 ? { createdFiles } : {})
     }
     writeFileAtomic(path.join(snapDir, 'meta.json'), JSON.stringify(meta, null, 2))
-    pruneSnapshots(stateDir, vaultId, maxSnapshots)
-    return meta
   } catch (err) {
     try {
       if (fs.existsSync(snapDir)) fs.rmSync(snapDir, { recursive: true, force: true })
@@ -338,6 +378,12 @@ export function createSnapshotFromBuffers(
     }
     throw err
   }
+  try {
+    pruneSnapshots(stateDir, vaultId, maxSnapshots, meta.id)
+  } catch (err) {
+    console.warn('[snapshot] Could not prune old snapshots:', err)
+  }
+  return meta
 }
 
 let defaultMaxSnapshots = 50
@@ -346,13 +392,13 @@ export function setDefaultMaxSnapshots(limit: number): void {
   defaultMaxSnapshots = Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 50
 }
 
-export function pruneSnapshots(stateDir: string, vaultId: string, maxSnapshots = defaultMaxSnapshots): number {
+export function pruneSnapshots(stateDir: string, vaultId: string, maxSnapshots = defaultMaxSnapshots, keepId?: string): number {
   if (!maxSnapshots || maxSnapshots <= 0) return 0
   const base = getBackupBase(stateDir, vaultId)
   if (!fs.existsSync(base)) return 0
   const finalized = listSnapshots(stateDir, vaultId).filter((s) => s.status !== 'pending')
   if (finalized.length <= maxSnapshots) return 0
-  const toDelete = finalized.slice(maxSnapshots)
+  const toDelete = finalized.filter((snap) => snap.id !== keepId).slice(keepId ? maxSnapshots - 1 : maxSnapshots)
   let removed = 0
   for (const snap of toDelete) {
     const safeId = assertSafeEntryId(snap.id, '快照 ID')
@@ -378,15 +424,14 @@ export function recordSnapshotCreatedFiles(
   const metaPath = path.join(snapDir, 'meta.json')
   if (!fs.existsSync(metaPath)) return
   const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as BackupSnapshot
-  const existingSet = new Set(Array.isArray(meta.files) ? meta.files.map(normalizeRelPath) : [])
-  const merged = new Set(Array.isArray(meta.createdFiles) ? meta.createdFiles.map(normalizeRelPath) : [])
-  for (const rel of createdRelPaths) {
+  const existingSet = new Set((meta.files ?? []).map((rel) => pathCompareKey(normalizeRelPath(rel))))
+  const merged = new Map<string, string>()
+  for (const rel of [...(meta.createdFiles ?? []), ...createdRelPaths]) {
     const clean = normalizeRelPath(rel)
-    if (clean && !existingSet.has(clean)) {
-      merged.add(clean)
-    }
+    const key = pathCompareKey(clean)
+    if (clean && !existingSet.has(key) && !merged.has(key)) merged.set(key, clean)
   }
-  meta.createdFiles = Array.from(merged)
+  meta.createdFiles = [...merged.values()]
   writeFileAtomic(metaPath, JSON.stringify(meta, null, 2))
 }
 
@@ -447,44 +492,62 @@ export function restoreSnapshot(
   const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as BackupSnapshot
   const filesDir = path.join(snapDir, 'files')
 
-  const plan: { rel: string; src: string; dst: string }[] = []
-  for (const rel of Array.isArray(meta.files) ? meta.files : []) {
-    const src = assertInsideVault(filesDir, rel)
-    if (!fs.existsSync(src) || !fs.statSync(src).isFile()) continue
-    const dst = assertMaintenanceWritable(vaultRoot, rel)
-    plan.push({ rel, src, dst })
-  }
-
-  const removePlan: { rel: string; dst: string }[] = []
-  const restoredSet = new Set(plan.map((p) => normalizeRelPath(p.rel)))
-  for (const rel of Array.isArray(meta.createdFiles) ? meta.createdFiles : []) {
-    const clean = normalizeRelPath(rel)
-    if (!clean || restoredSet.has(clean)) continue
+  const errors: unknown[] = []
+  const plan = new Map<string, { rel: string; src: string; dst: string }>()
+  for (const rel of meta.files ?? []) {
     try {
-      const dst = assertMaintenanceWritable(vaultRoot, clean)
-      if (fs.existsSync(dst) && fs.lstatSync(dst).isFile()) {
-        removePlan.push({ rel: clean, dst })
+      const src = assertInsideVault(filesDir, rel)
+      if (!fs.statSync(src, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`快照缺少备份文件：${rel}`)
       }
-    } catch {
-      // Skip non-maintenance paths
+      const dst = assertSnapshotTarget(vaultRoot, rel)
+      plan.set(pathCompareKey(dst), { rel, src, dst })
+    } catch (err) {
+      errors.push(err)
     }
   }
 
-  const restored: string[] = []
-  for (const step of plan) {
-    writeFileAtomic(step.dst, fs.readFileSync(step.src))
-    restored.push(step.rel)
+  const removePlan = new Map<string, { rel: string; dst: string }>()
+  for (const rel of meta.createdFiles ?? []) {
+    try {
+      const dst = assertSnapshotTarget(vaultRoot, rel)
+      const key = pathCompareKey(dst)
+      if (plan.has(key)) continue
+      const stat = fs.lstatSync(dst, { throwIfNoEntry: false })
+      if (!stat) continue
+      if (!stat.isFile()) throw new Error(`无法移除非文件路径：${rel}`)
+      removePlan.set(key, { rel, dst })
+    } catch (err) {
+      errors.push(err)
+    }
   }
 
+  const assertNoErrors = () => {
+    if (errors.length > 0) throw new AggregateError(errors, errors.map(String).join('\n'))
+  }
+  assertNoErrors()
+
+  const restored: string[] = []
+  for (const step of plan.values()) {
+    try {
+      writeFileAtomic(step.dst, fs.readFileSync(step.src), fs.statSync(step.src).mode & 0o777)
+      restored.push(step.rel)
+    } catch (err) {
+      errors.push(err)
+    }
+  }
+  assertNoErrors()
+
   const removed: string[] = []
-  for (const step of removePlan) {
+  for (const step of removePlan.values()) {
     try {
       fs.rmSync(step.dst, { force: true })
       removed.push(step.rel)
-    } catch {
-      // Ignore removal error
+    } catch (err) {
+      errors.push(err)
     }
   }
+  assertNoErrors()
 
   meta.status = 'rolled_back'
   writeFileAtomic(metaPath, JSON.stringify(meta, null, 2))
@@ -596,18 +659,24 @@ export function restoreTrashItem(
   if (fs.existsSync(dst)) {
     throw new Error(`目标位置已存在同名文件：${item.originalRelPath}`)
   }
-  moveFileSafe(payloadPath, dst)
-
   const attachPayload = path.join(trashDir, 'attachment.bin')
-  if (item.attachmentRelPath && fs.existsSync(attachPayload)) {
+  const attachDst = item.attachmentRelPath && fs.existsSync(attachPayload)
+    ? assertRawAttachmentPath(vaultRoot, item.attachmentRelPath)
+    : undefined
+  if (attachDst && fs.existsSync(attachDst)) {
+    throw new Error(`目标位置已存在同名附件：${item.attachmentRelPath}`)
+  }
+
+  moveFileSafe(payloadPath, dst)
+  try {
+    if (attachDst) moveFileSafe(attachPayload, attachDst)
+  } catch (err) {
     try {
-      const attachDst = assertRawAttachmentPath(vaultRoot, item.attachmentRelPath)
-      if (!fs.existsSync(attachDst)) {
-        moveFileSafe(attachPayload, attachDst)
-      }
-    } catch {
-      // skip invalid attachment restore path
+      moveFileSafe(dst, payloadPath)
+    } catch (rollbackError) {
+      throw new AggregateError([err, rollbackError], `${err}\n${rollbackError}`)
     }
+    throw err
   }
 
   fs.rmSync(trashDir, { recursive: true, force: true })
@@ -664,8 +733,9 @@ export function prependLogEntry(
   const fmEndPos = fmMatch ? fmMatch[0].length : 0
   const afterFm = content.slice(fmEndPos)
 
-  const anchor = /\n---\s*\n+(?=## \[\d{4}-)/.exec(afterFm)
-  const firstEntryMatch = /^## \[\d{4}-/m.exec(afterFm)
+  const visible = maskCodeBlocks(afterFm)
+  const anchor = /\n---\s*\n+(?=## \[\d{4}-)/.exec(visible)
+  const firstEntryMatch = /^## \[\d{4}-/m.exec(visible)
 
   let updated: string
   if (anchor && (!firstEntryMatch || anchor.index < firstEntryMatch.index)) {
@@ -676,7 +746,7 @@ export function prependLogEntry(
     const prefix = content.slice(0, insertPos).replace(/\n*$/, '\n\n')
     updated = prefix + entry + content.slice(insertPos)
   } else {
-    const headerDivider = /\n---[ \t]*(?:\n|$)/.exec(afterFm)
+    const headerDivider = /\n---[ \t]*(?:\n|$)/.exec(visible)
     if (headerDivider) {
       const insertPos = fmEndPos + headerDivider.index + headerDivider[0].length
       const prefix = content.slice(0, insertPos).replace(/\n*$/, '\n\n')

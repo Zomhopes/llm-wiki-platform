@@ -1,3 +1,5 @@
+import { normalizeFrontmatter, splitMarkdownFrontmatter } from '../src/shared/markdown-frontmatter'
+import { preprocessWikilinkImages, postprocessWikilinkImages } from '../src/shared/wiki-images'
 import { describe, expect, it } from 'vitest'
 import { restoreSyntaxFromCrepe as sharedRestoreSyntaxFromCrepe } from '../src/shared/markdown-syntax'
 import {
@@ -113,4 +115,33 @@ confidence: high
     expect(restored).toContain('[[restore]]')
     expect(sharedRestoreSyntaxFromCrepe(crepeTicks)).toBe(restored)
   })
+})
+
+it('keeps multiline code and fenced picture examples through the editor round trip', () => {
+  const tick = String.fromCharCode(96)
+  const fence = tick.repeat(3)
+  const markdown = [
+    'inline ' + tick + 'code',
+    '![[inside.png]]' + tick,
+    '',
+    fence + 'md',
+    '![[example.png]]',
+    fence,
+    '',
+    '![[outside.png]]'
+  ].join('\n')
+  const preview = preprocessWikilinkImages(markdown)
+  expect(preview).toContain('![[inside.png]]')
+  expect(preview).toContain('![[example.png]]')
+  expect(preview).toContain('wiki-asset://vault/outside.png')
+  expect(postprocessWikilinkImages(preview)).toBe(markdown)
+  expect(extractWikiLinks(markdown)).toEqual(['outside.png'])
+  expect(extractWikiLinks(fence + 'lang' + tick + '\n[[Visible]]')).toEqual(['Visible'])
+  expect(restoreSyntaxFromCrepe('> \\[!note]')).toBe('> [!note]')
+})
+
+it('shares frontmatter delimiters and normalization across editor modes', () => {
+  expect(splitMarkdownFrontmatter('---\n---\n\nBody')).toEqual({ yamlBlock: '', body: 'Body' })
+  expect(normalizeFrontmatter({ tags: '[ one, two ]', created: new Date('2026-12-06') }))
+    .toEqual({ tags: ['one', 'two'], created: '2026-12-06' })
 })

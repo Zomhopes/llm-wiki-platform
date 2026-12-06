@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type {
   AppLanguage,
   AppSettings,
@@ -46,6 +46,7 @@ interface SettingsPageProps {
   onRenameWorkspace: (workspaceId: string, name: string) => Promise<void>
   onRemoveWorkspace: (workspaceId: string) => Promise<void>
   onOpenWorkspaceModal: () => void
+  onChooseOpenCodeSource: () => Promise<void>
   onRefreshOpenCodeStatus: () => Promise<void>
   onClearOpenCodeRuns: () => Promise<void>
   onTrashEmptied: () => Promise<void>
@@ -64,6 +65,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onRenameWorkspace,
   onRemoveWorkspace,
   onOpenWorkspaceModal,
+  onChooseOpenCodeSource,
   onRefreshOpenCodeStatus,
   onClearOpenCodeRuns,
   onTrashEmptied,
@@ -75,7 +77,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [editingWsName, setEditingWsName] = useState('')
   const [newIgnoreDir, setNewIgnoreDir] = useState('')
   const [overflowInput, setOverflowInput] = useState(String(settings.syncOverflowThreshold))
-  const [sourcePathInput, setSourcePathInput] = useState(settings.opencodeSourcePath)
 
   const [updatingOc, setUpdatingOc] = useState(false)
   const [rebuildingOc, setRebuildingOc] = useState(false)
@@ -86,6 +87,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [trashItems, setTrashItems] = useState<TrashItem[]>([])
   const [trashModalStep, setTrashModalStep] = useState<0 | 1 | 2 | 3>(0)
   const [trashConfirmPhrase, setTrashConfirmPhrase] = useState('')
+  const trashSeqRef = useRef(0)
+  const emptyingTrashRef = useRef(false)
   const [emptyingTrash, setEmptyingTrash] = useState(false)
 
   useEffect(() => {
@@ -97,13 +100,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }, [settings.syncOverflowThreshold])
 
   useEffect(() => {
-    setSourcePathInput(settings.opencodeSourcePath)
-  }, [settings.opencodeSourcePath])
-
-  useEffect(() => {
+    setTrashItems([])
+    setTrashModalStep(0)
+    setTrashConfirmPhrase('')
     if (section === 'safety' && settings.activeWorkspaceId) {
-      void window.api.listTrash().then(setTrashItems).catch(() => setTrashItems([]))
+      const seq = ++trashSeqRef.current
+      void window.api.listTrash().then((items) => {
+        if (seq === trashSeqRef.current) setTrashItems(items)
+      }).catch(() => {
+        if (seq === trashSeqRef.current) setTrashItems([])
+      })
     }
+    return () => { ++trashSeqRef.current }
   }, [section, settings.activeWorkspaceId])
 
   const navItems: { id: SettingsSection; label: string; desc: string; icon: React.ReactNode }[] = [
@@ -127,14 +135,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     void onUpdateSettings({
       ignoredRawDirs: settings.ignoredRawDirs.filter((d) => d !== dir)
     })
-  }
-
-  const handlePickSourceDir = async () => {
-    const dir = await window.api.pickDirectory(t('settings.opencode.pickSourceTitle'))
-    if (dir) {
-      setSourcePathInput(dir)
-      await onUpdateSettings({ opencodeSourcePath: dir })
-    }
   }
 
   const handleCheckUpdate = async () => {
@@ -176,8 +176,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }
 
   const openTrashConfirmFlow = async () => {
+    const seq = ++trashSeqRef.current
     try {
       const items = await window.api.listTrash()
+      if (seq !== trashSeqRef.current) return
       setTrashItems(items)
       if (items.length === 0) {
         onToast(t('settings.safety.trashEmptyToast'))
@@ -186,14 +188,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setTrashConfirmPhrase('')
       setTrashModalStep(1)
     } catch (e: unknown) {
-      onToast(t('settings.safety.readTrashFailed', { error: e instanceof Error ? e.message : String(e) }))
+      if (seq === trashSeqRef.current) onToast(t('settings.safety.readTrashFailed', { error: e instanceof Error ? e.message : String(e) }))
     }
   }
 
   const handleExecuteEmptyTrash = async () => {
+    if (!settings.activeWorkspaceId || emptyingTrashRef.current) return
+    emptyingTrashRef.current = true
+    const seq = ++trashSeqRef.current
     setEmptyingTrash(true)
     try {
-      const res = await window.api.emptyTrash()
+      const res = await window.api.emptyTrash(settings.activeWorkspaceId)
+      if (seq !== trashSeqRef.current) return
       setTrashItems([])
       setTrashModalStep(0)
       setTrashConfirmPhrase('')
@@ -207,6 +213,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     } catch (e: unknown) {
       onToast(t('settings.safety.emptyFailed', { error: e instanceof Error ? e.message : String(e) }))
     } finally {
+      emptyingTrashRef.current = false
       setEmptyingTrash(false)
     }
   }
@@ -889,19 +896,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </label>
                 <div className="flex gap-2">
                   <input
-                    value={sourcePathInput}
-                    onChange={(e) => setSourcePathInput(e.target.value)}
-                    onBlur={() => {
-                      const clean = sourcePathInput.trim()
-                      if (clean && clean !== settings.opencodeSourcePath) {
-                        void onUpdateSettings({ opencodeSourcePath: clean })
-                      }
-                    }}
+                    value={settings.opencodeSourcePath}
+                    readOnly
                     className="flex-1 px-2.5 py-1.5 rounded-lg border mono"
                     style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-main)' }}
                   />
                   <button
-                    onClick={() => void handlePickSourceDir()}
+                    onClick={() => void onChooseOpenCodeSource()}
                     className="px-3 py-1.5 rounded-lg border font-medium"
                     style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-main)' }}
                   >

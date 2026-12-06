@@ -13,9 +13,10 @@ import {
   readWikiPage,
   runBrokenLinkDetector,
   runWikiHealthCheck,
+  saveWikiPage,
   searchVaultBM25
 } from '../src/main/services/wiki-engine'
-import { listSnapshots } from '../src/main/services/safety'
+import { listSnapshots, prependLogEntry, restoreSnapshot } from '../src/main/services/safety'
 import { loadSettings, createWorkspaceScaffold } from '../src/main/services/workspace'
 
 const tempDirs: string[] = []
@@ -395,4 +396,27 @@ describe('wiki-engine', () => {
     expect(orphanPaths).toContain('wiki/concepts/孤立概念.md')
     expect(orphanPaths).toContain('wiki/entities/孤立实体.md')
   })
+})
+
+it('keeps hash-suffixed page descriptions and links at the start of the Markdown body', () => {
+  const vault = makeTempVault()
+  fs.mkdirSync(path.join(vault, 'wiki/concepts'), { recursive: true })
+  fs.writeFileSync(path.join(vault, 'wiki/concepts/Test #2.MD'), '# Test two\n\nCurrent body')
+  fs.writeFileSync(path.join(vault, 'wiki/concepts/Link.md'), '---\ntitle: Link\n---\n---\n[[Test #2]]\n---\n')
+  fs.writeFileSync(path.join(vault, 'index.md'), '## 🔬 Concepts\n\n- [[Test #2]] — Saved description')
+  expect(previewIndexSync(vault).proposedContent).toContain('Saved description')
+  expect(readWikiPage(vault, 'wiki/concepts/Link.md').outboundLinks).toContainEqual(expect.objectContaining({ name: 'Test #2' }))
+  expect(searchVaultBM25(vault, 'current')[0].name).toBe('Test #2')
+})
+
+it('records new manually saved pages and inserts log entries outside fenced examples', () => {
+  const vault = makeTempVault()
+  const state = path.join(vault, 'state')
+  saveWikiPage(state, 'vault', vault, 'wiki/First.md', { rawContent: '# First' })
+  const snap = listSnapshots(state, 'vault')[0]
+  expect(restoreSnapshot(state, 'vault', vault, snap.id).removed).toEqual(['wiki/First.md'])
+  const log = path.join(vault, 'log.md')
+  fs.writeFileSync(log, '# Log\n\n~~~md\n---\n## [2026-01-01] example\n~~~\n\n---\n\n## [2026-12-05] update | Previous\n')
+  prependLogEntry(vault, 'update', 'New entry', [], 0, '2026-12-06')
+  expect(fs.readFileSync(log, 'utf8')).toMatch(/example[\s\S]*?~~~[\s\S]*?New entry[\s\S]*?Previous/)
 })

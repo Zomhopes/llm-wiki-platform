@@ -1,0 +1,28 @@
+import { transformOutsideCode } from './markdown-syntax'
+
+export function preprocessWikilinkImages(md: string): string {
+  // Rewrite Obsidian ![[path/to/img.png]] into wiki-asset://vault/... URLs for Crepe preview
+  return transformOutsideCode(md, (text) => text.replace(/!\[\[([^\]\r\n]+\.(?:png|jpg|jpeg|webp|gif|svg|bmp|ico))\]\]/gi, (_m, p1) => {
+    const clean = String(p1).trim().replace(/^\/+/, '')
+    const encoded = clean.split('/').map((seg) => encodeURIComponent(seg)).join('/')
+    return `![${clean}](wiki-asset://vault/${encoded})`
+  }))
+}
+
+export function postprocessWikilinkImages(md: string): string {
+  return transformOutsideCode(md, (text) => text.replace(/!\[([^\]]*)\]\(wiki-asset:\/\/([^)\s]+)\)/gi, (_m, _alt, urlPath) => {
+    const raw = String(urlPath)
+    const stripped = raw.startsWith('vault/') ? raw.slice('vault/'.length) : raw
+    const decoded = stripped
+      .split('/')
+      .map((seg) => {
+        try {
+          return decodeURIComponent(seg)
+        } catch {
+          return seg
+        }
+      })
+      .join('/')
+    return `![[${decoded}]]`
+  }))
+}

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   OpenCodeJsonStreamParser,
   captureVaultTextSnapshot,
+  captureMaintenanceBackupBaseline,
   collectMaintenanceSnapshotDelta,
   countDiffChanges,
   diffVaultSnapshots,
@@ -265,6 +266,19 @@ describe('OpenCodeJsonStreamParser & Vault Snapshot Diff', () => {
     expect(wrapped).toContain('opencode-proposal')
   })
 
+  it('reports an expanded page as modified after it exceeds the display limit', () => {
+    const vault = makeTempDir()
+    fs.mkdirSync(path.join(vault, 'wiki'))
+    const page = path.join(vault, 'wiki/page.md')
+    fs.writeFileSync(page, 'original')
+    const before = captureVaultTextSnapshot(vault)
+    fs.writeFileSync(page, 'x'.repeat(513 * 1024))
+
+    expect(diffVaultSnapshots(before, vault)).toMatchObject([
+      { relPath: 'wiki/page.md', kind: 'modified' }
+    ])
+  })
+
   it('collects full maintenance snapshot delta without UI file cap', () => {
     const vaultRoot = makeTempDir()
     fs.mkdirSync(path.join(vaultRoot, 'wiki/concepts'), { recursive: true })
@@ -297,4 +311,36 @@ describe('OpenCodeJsonStreamParser & Vault Snapshot Diff', () => {
     expect(parsed.items[0].action).toContain('{核心结论}')
     expect(parsed.cleanMarkdown).toBe('检查完毕。')
   })
+})
+
+it('does not treat existing large files or files beyond the display cap as rollback deletions', () => {
+  const vault = makeTempDir()
+  fs.mkdirSync(path.join(vault, 'wiki'))
+  fs.mkdirSync(path.join(vault, 'scripts'))
+  const large = 'wiki/a-large.md'
+  const script = 'scripts/tool.py'
+  const late = 'wiki/z-last.md'
+  const oldText = 'a'.repeat(513 * 1024)
+  for (let i = 0; i < 2000; i++) fs.writeFileSync(path.join(vault, 'wiki', 'mid-' + i + '.md'), '')
+  fs.writeFileSync(path.join(vault, large), oldText)
+  fs.writeFileSync(path.join(vault, late), 'late')
+  fs.writeFileSync(path.join(vault, script), 'script')
+  const before = captureVaultTextSnapshot(vault)
+  const baseline = captureMaintenanceBackupBaseline(vault)
+  fs.writeFileSync(path.join(vault, large), 'short')
+  fs.writeFileSync(path.join(vault, late), 'changed')
+  fs.unlinkSync(path.join(vault, script))
+  fs.writeFileSync(path.join(vault, 'wiki/new.md'), 'new')
+  const delta = collectMaintenanceSnapshotDelta(before, vault, baseline)
+  expect(delta.added).toEqual(['wiki/new.md'])
+  expect(Object.fromEntries(delta.modifiedOrDeleted.map((file) => [file.relPath, file.content.toString()])))
+    .toEqual({ [large]: oldText, [late]: 'late', [script]: 'script' })
+})
+
+it('retains proposal text with a trailing comma after a string and shows malformed blocks', () => {
+  const valid = '<!-- opencode-proposal:\n{"summary": "Keep ,} inside the string", "items": [],}\n-->'
+  expect(parseProposalReport(valid)).toMatchObject({ source: 'structured', summary: 'Keep ,} inside the string' })
+  const malformed = '<!-- opencode-proposal:\n{"summary": invalid}\n-->'
+  expect(parseProposalReport(malformed)).toMatchObject({ source: 'fallback' })
+  expect(parseProposalReport(malformed).cleanMarkdown).toContain(malformed)
 })

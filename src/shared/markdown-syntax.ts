@@ -6,163 +6,109 @@ function isEscapedAt(text: string, idx: number): boolean {
   return backslashes % 2 === 1
 }
 
-/**
- * O(N) CommonMark 等长反引号行内代码扫描器：
- * 跳过转义反引号，遇到长度 k 的反引号序列时严格寻找下一个精确长度 k 的反引号序列闭合。
- */
-function splitInlineCodeSegments(line: string): { text: string; isCode: boolean }[] {
+function splitInlineCodeSegments(text: string): { text: string; isCode: boolean }[] {
   const segments: { text: string; isCode: boolean }[] = []
+  const runs = [...text.matchAll(/`+/g)]
+  const nextForLength = new Map<number, number>()
+  const closingRuns = new Map<number, number>()
+  const escapes = new Set<number>()
+
+  // A closing delimiter must have the exact length of the opening delimiter.
+  // Scanning backwards finds each candidate once, including unmatched runs.
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]
+    const escaped = isEscapedAt(text, run.index)
+    if (escaped) escapes.add(i)
+    const close = nextForLength.get(run[0].length - Number(escaped))
+    if (close !== undefined) closingRuns.set(i, close)
+    nextForLength.set(run[0].length, i)
+  }
+
   let plainStart = 0
-  let i = 0
-  const n = line.length
-
-  while (i < n) {
-    if (line[i] === '`' && !isEscapedAt(line, i)) {
-      let tickEnd = i
-      while (tickEnd < n && line[tickEnd] === '`') tickEnd++
-      const tickLen = tickEnd - i
-
-      // Find exact matching closing backtick run of length tickLen
-      let search = tickEnd
-      let closeStart = -1
-      while (search < n) {
-        if (line[search] === '`') {
-          let runEnd = search
-          while (runEnd < n && line[runEnd] === '`') runEnd++
-          if (runEnd - search === tickLen) {
-            closeStart = search
-            break
-          }
-          search = runEnd
-        } else {
-          search++
-        }
-      }
-
-      if (closeStart !== -1) {
-        if (i > plainStart) {
-          segments.push({ text: line.slice(plainStart, i), isCode: false })
-        }
-        const closeEnd = closeStart + tickLen
-        segments.push({ text: line.slice(i, closeEnd), isCode: true })
-        plainStart = closeEnd
-        i = closeEnd
-        continue
-      }
-      // Unclosed backtick run: treat as plain text and advance past run
-      i = tickEnd
-      continue
-    }
-    i++
+  for (let i = 0; i < runs.length; i++) {
+    const close = closingRuns.get(i)
+    if (close === undefined) continue
+    const start = runs[i].index + Number(escapes.has(i))
+    if (start > plainStart) segments.push({ text: text.slice(plainStart, start), isCode: false })
+    const end = runs[close].index + runs[close][0].length
+    segments.push({ text: text.slice(start, end), isCode: true })
+    plainStart = end
+    i = close
   }
-
-  if (plainStart < n) {
-    segments.push({ text: line.slice(plainStart), isCode: false })
-  }
+  if (plainStart < text.length) segments.push({ text: text.slice(plainStart), isCode: false })
   return segments
 }
 
-function stripFencedAndInlineCode(input: string): string {
-  const lines = input.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n')
-  const out: string[] = []
-  let fenceChar: '`' | '~' | null = null
-  let fenceLen = 0
-  let prevBlankOrStart = true
+function transformCodeBlocks(
+  input: string,
+  transformText: (text: string) => string,
+  transformBlock: (text: string) => string
+): string {
+  const lines = input.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  const output: string[] = []
+  let plain: string[] = []
+  let fence: string | undefined
+  let indented = false
+  let previousBlank = true
+  const flushPlain = () => {
+    if (plain.length > 0) output.push(transformText(plain.join('')))
+    plain = []
+  }
 
   for (const line of lines) {
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line)
-    if (!fenceChar) {
-      if (fenceMatch) {
-        const marker = fenceMatch[1]
-        const ch = marker[0] as '`' | '~'
-        const rest = line.slice(fenceMatch[0].length)
-        if (ch === '`' && rest.includes(marker)) {
-          // Single-line inline code span starting with >=3 backticks: strip code spans, keep trailing text
-          out.push(
-            splitInlineCodeSegments(line)
-              .filter((s) => !s.isCode)
-              .map((s) => s.text)
-              .join('')
-          )
-        } else {
-          fenceChar = ch
-          fenceLen = marker.length
-        }
-        prevBlankOrStart = false
-        continue
+    const match = /^ {0,3}(`{3,}|~{3,})([^\n]*)/.exec(line)
+    const marker = match?.[1]
+    const rest = match?.[2] ?? ''
+    const blank = !line.trim()
+
+    if (fence) {
+      output.push(transformBlock(line))
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) {
+        fence = undefined
+        previousBlank = true
       }
-      // 4-space indented code block (only when preceded by blank line or start, and not a list item)
-      if (prevBlankOrStart && /^(?: {4}|\t)/.test(line) && !/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
-        out.push('')
-        continue
-      }
-      out.push(
-        splitInlineCodeSegments(line)
-          .filter((s) => !s.isCode)
-          .map((s) => s.text)
-          .join('')
-      )
-      prevBlankOrStart = line.trim() === ''
-    } else if (
-      fenceMatch &&
-      fenceMatch[1][0] === fenceChar &&
-      fenceMatch[1].length >= fenceLen &&
-      /^\s*$/.test(line.slice(fenceMatch[0].length))
-    ) {
-      fenceChar = null
-      fenceLen = 0
-      prevBlankOrStart = false
+    } else if (marker && (marker[0] !== '`' || !rest.includes('`'))) {
+      flushPlain()
+      fence = marker
+      indented = false
+      output.push(transformBlock(line))
+    } else if ((previousBlank || indented) && /^(?: {4}|\t)/.test(line) &&
+      !/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
+      flushPlain()
+      indented = true
+      output.push(transformBlock(line))
+    } else if (blank) {
+      flushPlain()
+      output.push(line)
+    } else {
+      indented = false
+      plain.push(line)
     }
+    if (!fence && !(marker && !rest.trim())) previousBlank = blank
   }
-  return out.join('\n')
+  flushPlain()
+  return output.join('')
 }
 
-function transformOutsideCode(input: string, fn: (segment: string) => string): string {
-  const normalized = input.replace(/\r\n/g, '\n')
-  const lines = normalized.split('\n')
-  const out: string[] = []
-  let fenceChar: '`' | '~' | null = null
-  let fenceLen = 0
+const identity = (text: string) => text
+const mask = (text: string) => text.replace(/[^\n]/g, ' ')
 
-  for (const line of lines) {
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line)
-    if (!fenceChar) {
-      if (fenceMatch) {
-        const marker = fenceMatch[1]
-        const ch = marker[0] as '`' | '~'
-        const rest = line.slice(fenceMatch[0].length)
-        if (ch === '`' && rest.includes(marker)) {
-          out.push(
-            splitInlineCodeSegments(line)
-              .map((s) => (s.isCode ? s.text : fn(s.text)))
-              .join('')
-          )
-        } else {
-          fenceChar = ch
-          fenceLen = marker.length
-          out.push(line)
-        }
-        continue
-      }
-      out.push(
-        splitInlineCodeSegments(line)
-          .map((s) => (s.isCode ? s.text : fn(s.text)))
-          .join('')
-      )
-    } else {
-      out.push(line)
-      if (
-        fenceMatch &&
-        fenceMatch[1][0] === fenceChar &&
-        fenceMatch[1].length >= fenceLen &&
-        /^\s*$/.test(line.slice(fenceMatch[0].length))
-      ) {
-        fenceChar = null
-        fenceLen = 0
-      }
-    }
-  }
-  return out.join('\n')
+function maskCodeBlocks(input: string): string {
+  return transformCodeBlocks(input, identity, mask)
+}
+
+function stripFencedAndInlineCode(input: string): string {
+  return transformCodeBlocks(input.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'),
+    (text) => splitInlineCodeSegments(text).map((segment) => segment.isCode ? mask(segment.text) : segment.text).join(''),
+    mask
+  )
+}
+
+function transformOutsideCode(input: string, transform: (segment: string) => string): string {
+  return transformCodeBlocks(input.replace(/\r\n/g, '\n'),
+    (text) => splitInlineCodeSegments(text).map((segment) => segment.isCode ? segment.text : transform(segment.text)).join(''),
+    identity
+  )
 }
 
 /**
@@ -177,6 +123,7 @@ function restoreSyntaxFromCrepe(markdownFromEditor: string): string {
       .replace(/!\\\[\\\[/g, '![[')
       .replace(/\\\[\\\[/g, '[[')
       .replace(/\\\]\\\]/g, ']]')
+      .replace(/^( {0,3}(?:>[ \t]*)+)\\(?=\[![\w-]+\])/gm, '$1')
       .replace(/\\<!--/g, '<!--')
       .replace(/--\\>/g, '-->')
     return unescaped
@@ -187,6 +134,7 @@ function restoreSyntaxFromCrepe(markdownFromEditor: string): string {
 
 export {
   isEscapedAt,
+  maskCodeBlocks,
   restoreSyntaxFromCrepe,
   splitInlineCodeSegments,
   stripFencedAndInlineCode,

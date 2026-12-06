@@ -612,7 +612,7 @@ export const OpenCodePage: React.FC<OpenCodePageProps> = ({
               onSelectRun={(id) => setSelectedReplayId(id)}
               onExecuteProposal={(sourceRun, parsed, selection) => {
                 setSelectedReplayId(null)
-                void onExecuteProposal(sourceRun, parsed, selection)
+                return onExecuteProposal(sourceRun, parsed, selection)
               }}
               onRollbackSnapshot={onRollbackSnapshot}
               onOpenPageDrawer={onOpenPageDrawer}

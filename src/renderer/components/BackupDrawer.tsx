@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type { BackupSnapshot, TrashItem } from '@shared/types'
 import { History, RotateCcw, Trash2, X } from 'lucide-react'
 import { useI18n } from '../i18n/I18nContext'
@@ -14,6 +14,7 @@ export const BackupDrawer: React.FC<BackupDrawerProps> = ({ open, onClose, onRes
   const [tab, setTab] = useState<'snapshots' | 'trash'>('snapshots')
   const [snapshots, setSnapshots] = useState<BackupSnapshot[]>([])
   const [trash, setTrash] = useState<TrashItem[]>([])
+  const restoreInFlightRef = useRef(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [errMsg, setErrMsg] = useState<string | null>(null)
 
@@ -35,6 +36,8 @@ export const BackupDrawer: React.FC<BackupDrawerProps> = ({ open, onClose, onRes
   if (!open) return null
 
   const handleRestoreSnapshot = async (id: string) => {
+    if (restoreInFlightRef.current) return
+    restoreInFlightRef.current = true
     setBusyId(id)
     setErrMsg(null)
     try {
@@ -44,11 +47,14 @@ export const BackupDrawer: React.FC<BackupDrawerProps> = ({ open, onClose, onRes
     } catch (e: unknown) {
       setErrMsg(e instanceof Error ? e.message : String(e))
     } finally {
+      restoreInFlightRef.current = false
       setBusyId(null)
     }
   }
 
   const handleRestoreTrash = async (id: string) => {
+    if (restoreInFlightRef.current) return
+    restoreInFlightRef.current = true
     setBusyId(id)
     setErrMsg(null)
     try {
@@ -58,6 +64,7 @@ export const BackupDrawer: React.FC<BackupDrawerProps> = ({ open, onClose, onRes
     } catch (e: unknown) {
       setErrMsg(e instanceof Error ? e.message : String(e))
     } finally {
+      restoreInFlightRef.current = false
       setBusyId(null)
     }
   }
@@ -133,7 +140,7 @@ export const BackupDrawer: React.FC<BackupDrawerProps> = ({ open, onClose, onRes
                     </div>
                   </div>
                   <button
-                    disabled={busyId === s.id}
+                    disabled={busyId !== null}
                     onClick={() => void handleRestoreSnapshot(s.id)}
                     className="px-2.5 py-1.5 rounded-lg border font-medium shrink-0 flex items-center gap-1"
                     style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)' }}
@@ -169,7 +176,7 @@ export const BackupDrawer: React.FC<BackupDrawerProps> = ({ open, onClose, onRes
                   )}
                 </div>
                 <button
-                  disabled={busyId === item.id}
+                  disabled={busyId !== null}
                   onClick={() => void handleRestoreTrash(item.id)}
                   className="px-2.5 py-1.5 rounded-lg border font-medium shrink-0 flex items-center gap-1"
                   style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)' }}

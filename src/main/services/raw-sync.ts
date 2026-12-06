@@ -20,6 +20,7 @@ import {
   normalizeRelPath,
   prependLogEntry,
   recordSnapshotCreatedFiles,
+  resolveRealOrLexical,
   writeFileAtomic
 } from './safety'
 import { listWikiPages, previewIndexSync, runWikiHealthCheck } from './wiki-engine'
@@ -172,7 +173,7 @@ function upsertAnchorBlock(content: string, rawRelPath: string, blockInner: stri
   const wrapped = `${startTag}\n${blockInner.trimEnd()}\n${endTag}`
   const re = new RegExp(
     `<!--\\s*src:${escapeRegExp(rawRelPath)}\\s*-->[\\s\\S]*?<!--\\s*/src:${escapeRegExp(rawRelPath)}\\s*-->`,
-    'g'
+    'gi'
   )
   if (re.test(normBody)) {
     return normBody.replace(re, () => wrapped)
@@ -278,7 +279,7 @@ ${candMd}`
   )
   onBeforeWriteWiki?.(sourceRel)
   writeFileAtomic(sourceAbs, sourceDoc)
-  if (existedBefore || kind === 'modified') updatedPages.push(sourceRel)
+  if (existedBefore) updatedPages.push(sourceRel)
   else createdSources.push(sourceRel)
 
   // Upsert anchored citation block in matched existing entity/concept pages (never create new entity pages!)
@@ -313,6 +314,12 @@ ${candMd}`
       const parsed = parseMarkdownDoc(raw)
       const anchorRes = removeAnchorBlock(parsed.body, rawRelPath)
       if (anchorRes.removed) {
+        const sourceKeys = new Set([slug.toLowerCase(), rawRelPath.toLowerCase()])
+        if (Array.isArray(parsed.frontmatter.sources)) {
+          parsed.frontmatter.sources = parsed.frontmatter.sources.filter((source) =>
+            !sourceKeys.has(normalizeRelPath(source).toLowerCase())
+          )
+        }
         parsed.frontmatter.updated = today
         onBeforeWriteWiki?.(p.relPath)
         writeFileAtomic(abs, serializeMarkdownDoc(parsed.frontmatter, anchorRes.next))
@@ -443,74 +450,82 @@ export async function executeL1SyncBatch(
     const legacyFlaggedPages: string[] = []
     const candidateConcepts: string[] = []
 
-    for (const item of items) {
-      const rel = normalizeRelPath(item.rawRelPath)
-      if (!rel.toLowerCase().startsWith('raw/') || !rel.toLowerCase().endsWith('.md')) continue
-      if (isIgnoredRawRel(rel, ignoredRawDirs)) continue
-      if (item.kind === 'deleted') {
-        processDeletedRaw(
-          vaultRoot,
-          rel,
-          deletedSources,
-          updatedPages,
-          legacyFlaggedPages,
-          onBeforeWriteWiki,
-          ignoredRawDirs
-        )
-        for (const mk of Object.keys(manifest)) {
-          if (mk.toLowerCase() === rel.toLowerCase()) delete manifest[mk]
-        }
-      } else {
-        processAddedOrModifiedRaw(
-          vaultRoot,
-          rel,
-          item.kind,
-          createdSources,
-          updatedPages,
-          candidateConcepts,
-          ignoredRawDirs,
-          onBeforeWriteWiki
-        )
-        const abs = assertRawMarkdownPath(vaultRoot, rel, ignoredRawDirs)
-        if (fs.existsSync(abs)) {
-          const stat = fs.statSync(abs)
+    const newRootFiles = ['index.md', 'log.md']
+      .filter((rel) => !fs.existsSync(assertMaintenanceWritable(vaultRoot, rel)))
+    try {
+      for (const item of items) {
+        const rel = normalizeRelPath(item.rawRelPath)
+        if (!rel.toLowerCase().startsWith('raw/') || !rel.toLowerCase().endsWith('.md')) continue
+        if (isIgnoredRawRel(rel, ignoredRawDirs)) continue
+        if (item.kind === 'deleted') {
+          processDeletedRaw(
+            vaultRoot,
+            rel,
+            deletedSources,
+            updatedPages,
+            legacyFlaggedPages,
+            onBeforeWriteWiki,
+            ignoredRawDirs
+          )
           for (const mk of Object.keys(manifest)) {
-            if (mk !== rel && mk.toLowerCase() === rel.toLowerCase()) delete manifest[mk]
+            if (mk.toLowerCase() === rel.toLowerCase()) delete manifest[mk]
           }
-          manifest[rel] = { size: stat.size, mtimeMs: stat.mtimeMs, sha256: sha256File(abs) }
+        } else {
+          processAddedOrModifiedRaw(
+            vaultRoot,
+            rel,
+            item.kind,
+            createdSources,
+            updatedPages,
+            candidateConcepts,
+            ignoredRawDirs,
+            onBeforeWriteWiki
+          )
+          const abs = assertRawMarkdownPath(vaultRoot, rel, ignoredRawDirs)
+          if (fs.existsSync(abs)) {
+            const stat = fs.statSync(abs)
+            for (const mk of Object.keys(manifest)) {
+              if (mk !== rel && mk.toLowerCase() === rel.toLowerCase()) delete manifest[mk]
+            }
+            manifest[rel] = { size: stat.size, mtimeMs: stat.mtimeMs, sha256: sha256File(abs) }
+          }
         }
       }
+
+      // Sync index.md
+      const indexPreview = previewIndexSync(vaultRoot)
+      if (!indexPreview.inSync) {
+        const indexAbs = assertMaintenanceWritable(vaultRoot, 'index.md')
+        onBeforeWriteWiki?.('index.md')
+        writeFileAtomic(indexAbs, indexPreview.proposedContent)
+      }
+
+      // Write log.md entry per Iron Rule 2
+      const bullets: string[] = []
+      if (createdSources.length > 0) bullets.push(`新增来源页 (${createdSources.length})：${createdSources.join(', ')}`)
+      if (updatedPages.length > 0) bullets.push(`更新关联页 (${updatedPages.length})：${updatedPages.slice(0, 6).join(', ')}`)
+      if (deletedSources.length > 0) bullets.push(`方案 A 级联删除来源页 (${deletedSources.length})：${deletedSources.join(', ')}`)
+      if (legacyFlaggedPages.length > 0) bullets.push(`待 OpenCode 精修残句的老页 (${legacyFlaggedPages.length})：${legacyFlaggedPages.join(', ')}`)
+      bullets.push('自动同步 index.md，未修改 `raw/` 任何文件')
+
+      const affected = createdSources.length + updatedPages.length + deletedSources.length + 1
+      const op = deletedSources.length > 0 && createdSources.length === 0 ? 'update' : 'ingest'
+      onBeforeWriteWiki?.('log.md')
+      prependLogEntry(
+        vaultRoot,
+        op,
+        `Raw 变更自动联动 (${items.length} 项)`,
+        bullets,
+        affected
+      )
+
+      saveRawManifest(stateDir, vaultId, manifest)
+    } finally {
+      recordSnapshotCreatedFiles(stateDir, vaultId, snap.id, [
+        ...createdSources,
+        ...newRootFiles.filter((rel) => fs.existsSync(assertMaintenanceWritable(vaultRoot, rel)))
+      ])
     }
-
-    // Sync index.md
-    const indexPreview = previewIndexSync(vaultRoot)
-    if (!indexPreview.inSync) {
-      const indexAbs = assertMaintenanceWritable(vaultRoot, 'index.md')
-      onBeforeWriteWiki?.('index.md')
-      writeFileAtomic(indexAbs, indexPreview.proposedContent)
-    }
-
-    // Write log.md entry per Iron Rule 2
-    const bullets: string[] = []
-    if (createdSources.length > 0) bullets.push(`新增来源页 (${createdSources.length})：${createdSources.join(', ')}`)
-    if (updatedPages.length > 0) bullets.push(`更新关联页 (${updatedPages.length})：${updatedPages.slice(0, 6).join(', ')}`)
-    if (deletedSources.length > 0) bullets.push(`方案 A 级联删除来源页 (${deletedSources.length})：${deletedSources.join(', ')}`)
-    if (legacyFlaggedPages.length > 0) bullets.push(`待 OpenCode 精修残句的老页 (${legacyFlaggedPages.length})：${legacyFlaggedPages.join(', ')}`)
-    bullets.push('自动同步 index.md，未修改 `raw/` 任何文件')
-
-    const affected = createdSources.length + updatedPages.length + deletedSources.length + 1
-    const op = deletedSources.length > 0 && createdSources.length === 0 ? 'update' : 'ingest'
-    onBeforeWriteWiki?.('log.md')
-    prependLogEntry(
-      vaultRoot,
-      op,
-      `Raw 变更自动联动 (${items.length} 项)`,
-      bullets,
-      affected
-    )
-
-    saveRawManifest(stateDir, vaultId, manifest)
-    recordSnapshotCreatedFiles(stateDir, vaultId, snap.id, createdSources)
     commitSnapshot(stateDir, vaultId, snap.id)
 
     const health = runWikiHealthCheck(vaultRoot, ignoredRawDirs)
@@ -550,6 +565,7 @@ export class RawWatcherManager {
   private autoFlushPauseCount = 0
   private watchingRaw = false
   private watchingWiki = false
+  private watcherRetries = new Map<'raw' | 'wiki', NodeJS.Timeout>()
 
   constructor(
     private stateDir: string,
@@ -562,6 +578,10 @@ export class RawWatcherManager {
     private settleMs = 400,
     private getOverflowThreshold: () => number = () => 20
   ) {}
+
+  isWatchingWorkspace(vaultId: string): boolean {
+    return !this.stopped && this.currentVaultId === vaultId
+  }
 
   suppressPath(relPath: string, ttlMs = 3000): void {
     this.suppressed.set(normalizeRelPath(relPath).toLowerCase(), Date.now() + ttlMs)
@@ -589,7 +609,7 @@ export class RawWatcherManager {
   }
 
   async flushQueue(): Promise<SyncResult | null> {
-    if (!this.currentVaultId || !this.currentVaultRoot || this.pending.size === 0) return null
+    if (this.autoFlushPauseCount > 0 || !this.currentVaultId || !this.currentVaultRoot || this.pending.size === 0) return null
     if (this.flushing) {
       this.flushRequestedWhileBusy = true
       return null
@@ -619,7 +639,7 @@ export class RawWatcherManager {
         vaultRoot,
         items,
         this.ignoredDirs,
-        (wikiRel) => this.suppressPath(wikiRel)
+        (wikiRel) => { if (epoch === this.startEpoch && !this.stopped) this.suppressPath(wikiRel) }
       )
       if (!this.stopped && epoch === this.startEpoch) {
         this.onQueueUpdate(this.getQueue())
@@ -639,13 +659,10 @@ export class RawWatcherManager {
       throw err
     } finally {
       this.flushing = false
-      if (this.flushRequestedWhileBusy && !this.stopped && epoch === this.startEpoch && this.pending.size > 0) {
-        this.flushRequestedWhileBusy = false
-        void this.flushQueue().catch((err) => {
-          console.error('[raw-sync] chained flushQueue failed:', err)
-        })
-      } else {
-        this.flushRequestedWhileBusy = false
+      const requested = this.flushRequestedWhileBusy
+      this.flushRequestedWhileBusy = false
+      if (requested && !this.stopped && this.autoFlushPauseCount === 0 && this.pending.size > 0) {
+        if (this.getSyncMode() === 'auto') this.handleSyncPolicyChange()
       }
     }
   }
@@ -660,16 +677,20 @@ export class RawWatcherManager {
 
   resumeAutoFlush(): void {
     this.autoFlushPauseCount = Math.max(0, this.autoFlushPauseCount - 1)
-    if (this.autoFlushPauseCount > 0 || this.stopped || this.getSyncMode() !== 'auto' || this.pending.size === 0) {
-      return
-    }
-    const overflowThreshold = Math.max(1, this.getOverflowThreshold())
-    if (this.pending.size > overflowThreshold) {
+    this.handleSyncPolicyChange()
+  }
+
+  handleSyncPolicyChange(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    if (this.stopped || this.autoFlushPauseCount > 0 || this.getSyncMode() !== 'auto' || !this.pending.size) return
+    if (this.pending.size > Math.max(1, this.getOverflowThreshold())) {
       this.onOverflowPause(this.pending.size)
       return
     }
-    if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
+      this.timer = null
+      if (this.stopped || this.autoFlushPauseCount > 0 || this.getSyncMode() !== 'auto') return
       void this.flushQueue().catch((err) => {
         console.error('[raw-sync] flushQueue failed:', err)
       })
@@ -682,22 +703,7 @@ export class RawWatcherManager {
     else this.knownRawPaths.add(norm)
     this.pending.set(norm, { rawRelPath: norm, kind, detectedAt: new Date().toISOString() })
     this.onQueueUpdate(this.getQueue())
-
-    if (this.getSyncMode() === 'queue' || this.autoFlushPauseCount > 0) return
-
-    const overflowThreshold = Math.max(1, this.getOverflowThreshold())
-    if (this.pending.size > overflowThreshold) {
-      if (this.timer) clearTimeout(this.timer)
-      this.onOverflowPause(this.pending.size)
-      return
-    }
-
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = setTimeout(() => {
-      void this.flushQueue().catch((err) => {
-        console.error('[raw-sync] flushQueue failed:', err)
-      })
-    }, this.getDebounceMs())
+    this.handleSyncPolicyChange()
   }
 
   private scheduleDirDiffScan(): void {
@@ -724,7 +730,10 @@ export class RawWatcherManager {
   }
 
   private watchTarget(targetDir: string, prefix: 'raw' | 'wiki', myEpoch: number): void {
-    if (!fs.existsSync(targetDir)) return
+    if (!fs.existsSync(targetDir)) {
+      this.retryWatch(targetDir, prefix, myEpoch)
+      return
+    }
     if (prefix === 'raw' && this.watchingRaw) return
     if (prefix === 'wiki' && this.watchingWiki) return
 
@@ -732,7 +741,11 @@ export class RawWatcherManager {
       targetDir,
       { recursive: true, persistent: false },
       (_eventType, filename) => {
-        if (this.stopped || myEpoch !== this.startEpoch || !filename) return
+        if (this.stopped || myEpoch !== this.startEpoch) return
+        if (!filename || filename === '.') {
+          if (prefix === 'raw') this.scheduleDirDiffScan()
+          return
+        }
         const rawName = filename
         const subRel = normalizeRelPath(rawName)
         if (!subRel || subRel === '.') return
@@ -740,15 +753,19 @@ export class RawWatcherManager {
         const segments = rel.split('/')
         if (segments.some((s) => s === '.git' || s === 'node_modules' || s.startsWith('.'))) return
         if (prefix === 'raw' && isIgnoredRawRel(subRel, this.ignoredDirs)) return
-        if (!rel.toLowerCase().endsWith('.md')) {
-          if (prefix === 'raw' && !path.extname(subRel)) {
-            this.scheduleDirDiffScan()
-          }
+        const absPath = path.join(targetDir, rawName)
+        let stat: fs.Stats | undefined
+        try {
+          stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+        } catch {
+          return
+        }
+        if (stat?.isDirectory() || !rel.toLowerCase().endsWith('.md')) {
+          if (prefix === 'raw' && (!stat || stat.isDirectory())) this.scheduleDirDiffScan()
           return
         }
         if (this.isSuppressed(rel)) return
 
-        const absPath = path.join(targetDir, rawName)
         const existingTimer = this.settleTimers.get(rel)
         if (existingTimer) clearTimeout(existingTimer)
 
@@ -759,7 +776,7 @@ export class RawWatcherManager {
           if (prefix === 'raw') {
             let isFile = false
             try {
-              isFile = fs.statSync(absPath).isFile()
+              isFile = fs.lstatSync(absPath).isFile()
             } catch {
               isFile = false
             }
@@ -767,8 +784,7 @@ export class RawWatcherManager {
               const kind = this.knownRawPaths.has(rel) ? 'modified' : 'added'
               this.knownRawPaths.add(rel)
               this.enqueue(rel, kind)
-            } else {
-              this.knownRawPaths.delete(rel)
+            } else if (this.knownRawPaths.has(rel)) {
               this.enqueue(rel, 'deleted')
             }
           } else {
@@ -787,11 +803,34 @@ export class RawWatcherManager {
       }
     )
     watcher.on('error', () => {
-      // Ignore transient watch errors when watched directories are removed or recreated
+      watcher.close()
+      this.watchers = this.watchers.filter((entry) => entry !== watcher)
+      if (this.stopped || myEpoch !== this.startEpoch) return
+      if (prefix === 'raw') this.watchingRaw = false
+      else this.watchingWiki = false
+      this.retryWatch(targetDir, prefix, myEpoch)
     })
     this.watchers.push(watcher)
     if (prefix === 'raw') this.watchingRaw = true
     else this.watchingWiki = true
+  }
+
+  private retryWatch(targetDir: string, prefix: 'raw' | 'wiki', epoch: number): void {
+    if (this.watcherRetries.has(prefix)) return
+    const timer = setTimeout(() => {
+      this.watcherRetries.delete(prefix)
+      if (this.stopped || epoch !== this.startEpoch) return
+      try {
+        this.watchTarget(targetDir, prefix, epoch)
+      } catch {
+        this.retryWatch(targetDir, prefix, epoch)
+        return
+      }
+      if (prefix === 'raw') this.scheduleDirDiffScan()
+      if (!(prefix === 'raw' ? this.watchingRaw : this.watchingWiki)) this.retryWatch(targetDir, prefix, epoch)
+    }, 1000)
+    timer.unref()
+    this.watcherRetries.set(prefix, timer)
   }
 
   ensureRawWatcher(): void {
@@ -805,15 +844,16 @@ export class RawWatcherManager {
     if (myEpoch !== this.startEpoch) return
     this.stopped = false
     this.currentVaultId = vaultId
-    this.currentVaultRoot = vaultRoot
+    const realRoot = resolveRealOrLexical(vaultRoot)
+    this.currentVaultRoot = realRoot
     this.ignoredDirs = ignoredRawDirs
 
     for (const f of scanRawMarkdownFiles(vaultRoot, ignoredRawDirs)) {
       this.knownRawPaths.add(f.relPath)
     }
 
-    this.watchTarget(path.join(vaultRoot, 'raw'), 'raw', myEpoch)
-    this.watchTarget(path.join(vaultRoot, 'wiki'), 'wiki', myEpoch)
+    this.watchTarget(path.join(realRoot, 'raw'), 'raw', myEpoch)
+    this.watchTarget(path.join(realRoot, 'wiki'), 'wiki', myEpoch)
   }
 
   async stop(): Promise<void> {
@@ -829,8 +869,11 @@ export class RawWatcherManager {
       clearTimeout(t)
     }
     this.settleTimers.clear()
+    for (const timer of this.watcherRetries.values()) clearTimeout(timer)
+    this.watcherRetries.clear()
     this.pending.clear()
     this.knownRawPaths.clear()
+    this.suppressed.clear()
     for (const w of this.watchers) {
       try {
         w.close()

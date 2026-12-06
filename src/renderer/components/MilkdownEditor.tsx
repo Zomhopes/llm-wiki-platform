@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import type { Crepe } from '@milkdown/crepe'
 import type { EditorView } from '@codemirror/view'
 import yaml from 'js-yaml'
+import { normalizeFrontmatter, splitMarkdownFrontmatter } from '@shared/markdown-frontmatter'
+import { postprocessWikilinkImages, preprocessWikilinkImages } from '@shared/wiki-images'
 import { restoreSyntaxFromCrepe } from '@shared/markdown-syntax'
 import type { DefaultEditorMode, WikiFrontmatter } from '@shared/types'
 import { Code2, Eye, RefreshCw, Save, Sparkles } from 'lucide-react'
@@ -31,33 +33,6 @@ interface MilkdownEditorProps {
   onRefineWithOpenCode?: () => void
 }
 
-function preprocessWikilinkImages(md: string): string {
-  // Rewrite Obsidian ![[path/to/img.png]] into wiki-asset://vault/... URLs for Crepe preview
-  return md.replace(/!\[\[([^\]\r\n]+\.(?:png|jpg|jpeg|webp|gif|svg|bmp|ico))\]\]/gi, (_m, p1) => {
-    const clean = String(p1).trim().replace(/^\/+/, '')
-    const encoded = clean.split('/').map((seg) => encodeURIComponent(seg)).join('/')
-    return `![${clean}](wiki-asset://vault/${encoded})`
-  })
-}
-
-function postprocessWikilinkImages(md: string): string {
-  return md.replace(/!\[([^\]]*)\]\(wiki-asset:\/\/([^)\s]+)\)/gi, (_m, _alt, urlPath) => {
-    const raw = String(urlPath)
-    const stripped = raw.startsWith('vault/') ? raw.slice('vault/'.length) : raw
-    const decoded = stripped
-      .split('/')
-      .map((seg) => {
-        try {
-          return decodeURIComponent(seg)
-        } catch {
-          return seg
-        }
-      })
-      .join('/')
-    return `![[${decoded}]]`
-  })
-}
-
 function buildSourceWithFrontmatter(fm: WikiFrontmatter, body: string, hadOriginalFm: boolean): string {
   const cleanBody = body.replace(/\r\n/g, '\n').replace(/^\n+/, '')
   const cleanFm: Record<string, unknown> = {}
@@ -81,14 +56,12 @@ function splitRawSourceForCrepe(raw: string): {
   hasFm: boolean
   invalidYaml?: boolean
 } {
-  const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalized)
-  if (!match) return { fm: {}, body: normalized, hasFm: false }
-  const body = normalized.slice(match[0].length).replace(/^\n+/, '')
+  const { yamlBlock, body } = splitMarkdownFrontmatter(raw)
+  if (yamlBlock === undefined) return { fm: {}, body, hasFm: false }
   try {
-    const loaded = yaml.load(match[1])
+    const loaded = yaml.load(yamlBlock)
     if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
-      return { fm: loaded as WikiFrontmatter, body, hasFm: true }
+      return { fm: normalizeFrontmatter(loaded as Record<string, unknown>), body, hasFm: true }
     }
     if (loaded === null || loaded === undefined) {
       return { fm: {}, body, hasFm: true }
@@ -132,6 +105,10 @@ export const MilkdownEditor: React.FC<MilkdownEditorProps> = ({
   const cmContainerRef = useRef<HTMLDivElement | null>(null)
   const cmViewRef = useRef<EditorView | null>(null)
   const savingRef = useRef(false)
+  const editRevisionRef = useRef(0)
+  const mountedRef = useRef(false)
+  const lastSavedMdRef = useRef<string | null>(null)
+  const savingMdRef = useRef<string | null>(null)
   const hadOriginalFmRef = useRef(/^---\r?\n/.test(initialRawContent.replace(/^\uFEFF/, '')))
 
   const propsRef = useRef({ frontmatter, initialBody, initialRawContent, defaultMode })
@@ -141,19 +118,25 @@ export const MilkdownEditor: React.FC<MilkdownEditorProps> = ({
   latestRef.current = { fm, body, rawSource, mode, dirty, tagsInput, onSave, onToast, onDirtyChange }
 
   const markDirty = (next: boolean) => {
+    if (next) editRevisionRef.current++
     setDirty(next)
     latestRef.current.onDirtyChange?.(next)
   }
 
   // Ensure editor dirty flag is cleared when unmounting
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
+      editRevisionRef.current++
       latestRef.current.onDirtyChange?.(false)
     }
   }, [])
 
   // Reset only when fileKey or explicit reloadVersion changes
   useEffect(() => {
+    editRevisionRef.current++
+    lastSavedMdRef.current = null
     const p = propsRef.current
     hadOriginalFmRef.current = /^---\r?\n/.test(p.initialRawContent.replace(/^\uFEFF/, ''))
     setMode(p.defaultMode)
@@ -330,6 +313,11 @@ export const MilkdownEditor: React.FC<MilkdownEditorProps> = ({
   const handleSave = async () => {
     if (savingRef.current) return
     const cur = latestRef.current
+    const saveRev = editRevisionRef.current
+    let savedMarkdown: string | undefined
+    const readLiveMarkdown = () => crepeInstanceRef.current
+      ? postprocessWikilinkImages(crepeInstanceRef.current.getMarkdown())
+      : latestRef.current.body
     savingRef.current = true
     setSaving(true)
     try {
@@ -348,21 +336,25 @@ export const MilkdownEditor: React.FC<MilkdownEditorProps> = ({
           fromCrepe: false
         })
       } else {
-        const liveMd = crepeInstanceRef.current
-          ? postprocessWikilinkImages(crepeInstanceRef.current.getMarkdown())
-          : cur.body
+        savedMarkdown = readLiveMarkdown()
+        savingMdRef.current = savedMarkdown
         await cur.onSave({
           frontmatter: nextFm,
-          body: liveMd,
+          body: savedMarkdown,
           fromCrepe: true
         })
       }
-      markDirty(false)
+      if (mountedRef.current && editRevisionRef.current === saveRev &&
+        (savedMarkdown === undefined || readLiveMarkdown() === savedMarkdown)) {
+        lastSavedMdRef.current = savedMarkdown ?? null
+        markDirty(false)
+      }
     } catch (err: unknown) {
-      cur.onToast?.(t('milkdown.saveFailed', { error: err instanceof Error ? err.message : String(err) }))
+      if (mountedRef.current) cur.onToast?.(t('milkdown.saveFailed', { error: err instanceof Error ? err.message : String(err) }))
     } finally {
+      savingMdRef.current = null
       savingRef.current = false
-      setSaving(false)
+      if (mountedRef.current) setSaving(false)
     }
   }
 

@@ -231,7 +231,7 @@ def main():
                 raw = m.group(1)
                 if any(p in raw for p in PLACEHOLDER): continue
                 checked += 1
-                if not resolves(raw): broken.append((rel, raw.strip()))
+                if not resolves(raw) and rel.lower() != 'log.md': broken.append((rel, raw.strip()))
     print(f"checked={checked} broken={len(broken)} layer=maintained")
     for rel, t in broken: print(f"BROKEN|{rel}|{t[:100]}")
     return 1 if broken else 0

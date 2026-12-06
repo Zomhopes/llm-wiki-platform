@@ -1,3 +1,4 @@
+import { wrapReportPrompt } from '../src/shared/opencode-proposal'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -134,4 +135,14 @@ describe('settings persistence & main services localization', () => {
     expect(snap.steps[0]?.label).toBe('Read file')
     expect(formatFriendlyError('401 Unauthorized', 'en')).toContain('Provider authentication failed')
   })
+})
+
+it('builds English shortcut prompts and stderr fallback messages', () => {
+  const prompt = wrapReportPrompt(translate('en', 'prompts.refinePage', { path: 'wiki/topic.md' }), { language: 'en' })
+  expect(prompt).toContain('wiki/topic.md')
+  expect(prompt).toContain('opencode-proposal:')
+  expect(prompt).not.toMatch(/\p{Script=Han}/u)
+  const parser = new OpenCodeJsonStreamParser(makeTempDir(), 'en')
+  parser.feedStderr('network timeout\n')
+  expect(parser.getSnapshot(true).errorMessage).toMatch(/Network timeout/i)
 })

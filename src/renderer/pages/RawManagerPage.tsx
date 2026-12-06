@@ -87,13 +87,17 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
   onDirtyChange,
   onToast
 }) => {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const [tree, setTree] = useState<RawTreeNode[]>([])
   const [stats, setStats] = useState({ totalMarkdown: 0, ingested: 0, uningested: 0, modified: 0 })
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<RawFileDetail | null>(null)
   const [deleteModal, setDeleteModal] = useState<DeleteImpactPreview | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const deletingRef = useRef(false)
+  const rawReadSeqRef = useRef(0)
+  const treeReadSeqRef = useRef(0)
   const [deleteAttachmentChecked, setDeleteAttachmentChecked] = useState(true)
   const [newModalOpen, setNewModalOpen] = useState(false)
   const [newPath, setNewPath] = useState(() => t('raw.defaultNewPath'))
@@ -122,8 +126,10 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
   )
 
   const loadTree = async () => {
+    const seq = ++treeReadSeqRef.current
     try {
       const res = await window.api.getRawTree()
+      if (seq !== treeReadSeqRef.current) return
       setTree(res.tree)
       setStats(res.stats)
     } catch (e: unknown) {
@@ -136,18 +142,25 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastSyncResult])
 
+  useEffect(() => () => {
+    ++rawReadSeqRef.current
+    ++treeReadSeqRef.current
+  }, [])
+
   const openRawFile = async (relPath: string, forceReload = false) => {
-    if (!forceReload && relPath !== selected?.relPath && dirtyRef.current) {
+    if (relPath !== selectedRelRef.current && dirtyRef.current) {
       if (!window.confirm(t('raw.confirmSwitchUnsaved'))) {
         return
       }
     }
+    const seq = ++rawReadSeqRef.current
     try {
       const detail = await window.api.readRawFile(relPath)
+      if (seq !== rawReadSeqRef.current) return
       setSelected(detail)
       if (forceReload) setReloadVersion((v) => v + 1)
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e))
+      if (seq === rawReadSeqRef.current) onToast(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -235,7 +248,7 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
       return
     }
     try {
-      const title = newPath.split('/').pop()?.replace(/\.md$/i, '') ?? t('raw.defaultNewTitle')
+      const title = newPath.split(/[/\\]/).pop()?.replace(/\.md$/i, '') ?? t('raw.defaultNewTitle')
       const detail = await window.api.saveRawFile(
         newPath,
         `---\ntitle: ${JSON.stringify(title)}\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n# ${title}\n\n${t('raw.defaultNewBodyHint')}\n`,
@@ -265,29 +278,37 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
   }
 
   const handleConfirmDelete = async () => {
-    if (!deleteModal) return
+    if (!deleteModal || deletingRef.current) return
+    deletingRef.current = true
+    setDeleting(true)
     try {
       await window.api.deleteRawFile(deleteModal.rawRelPath, {
         deleteAttachment: Boolean(deleteModal.attachmentToDelete?.exists && deleteAttachmentChecked)
       })
       setDeleteModal(null)
-      setSelected(null)
-      handleDirtyChange(false)
+      if (selectedRelRef.current === deleteModal.rawRelPath) {
+        ++rawReadSeqRef.current
+        setSelected(null)
+        handleDirtyChange(false)
+      }
       await loadTree()
       await onRefreshGlobal()
       onToast(t('raw.deletedToast'))
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      deletingRef.current = false
+      setDeleting(false)
     }
   }
 
-  const renderTree = (nodes: RawTreeNode[], depth = 0): React.ReactNode => {
+  const renderTree = (nodes: RawTreeNode[], depth = 0) => {
     const q = filter.trim().toLowerCase()
     return nodes.map((node) => {
       if (node.isDir) {
         const isOpen = expandedDirs.has(node.relPath) || q.length > 0
         const childrenEl = renderTree(node.children ?? [], depth + 1)
-        if (q && React.Children.count(childrenEl) === 0 && !node.name.toLowerCase().includes(q)) {
+        if (q && childrenEl.length === 0 && !node.name.toLowerCase().includes(q)) {
           return null
         }
         return (
@@ -341,7 +362,7 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
           </span>
         </button>
       )
-    })
+    }).filter(Boolean)
   }
 
   return (
@@ -535,8 +556,8 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
                       onDispatchOpenCodePrompt(
                         t('raw.deepIngestTitle', { name: selected.name }),
                         wrapReportPrompt(
-                          `深度阅读 ${selected.relPath}，规划如何以高质量融合改写的方式新建或更新对应的 wiki/sources/、entities/ 与 concepts/ 页面。`,
-                          { allowCreatePages: true }
+                          t('prompts.ingestRaw', { path: selected.relPath }),
+                          { allowCreatePages: true, language }
                         )
                       )
                     }
@@ -578,7 +599,7 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
                         ? await window.api.saveRawFile(targetRel, payload.rawContent)
                         : await window.api.saveRawFile(targetRel, payload.body, {
                             fromCrepe: true,
-                            frontmatter: selected.frontmatter
+                            frontmatter: payload.frontmatter
                           })
                     if (selectedRelRef.current === targetRel) {
                       setSelected(updated)
@@ -702,10 +723,10 @@ export const RawManagerPage: React.FC<RawManagerPageProps> = ({
               {t('raw.deleteSafetyNote')}
             </div>
             <div className="flex justify-end gap-2">
-              <button onClick={() => setDeleteModal(null)} className="px-3 py-1.5 rounded-lg border" style={{ borderColor: 'var(--border-main)' }}>
+              <button disabled={deleting} onClick={() => setDeleteModal(null)} className="px-3 py-1.5 rounded-lg border" style={{ borderColor: 'var(--border-main)' }}>
                 {t('common.cancel')}
               </button>
-              <button onClick={() => void handleConfirmDelete()} className="px-4 py-1.5 rounded-lg text-white font-medium" style={{ backgroundColor: 'var(--accent-red)' }}>
+              <button disabled={deleting} onClick={() => void handleConfirmDelete()} className="px-4 py-1.5 rounded-lg text-white font-medium" style={{ backgroundColor: 'var(--accent-red)' }}>
                 {t('raw.confirmDeleteBtn')}
               </button>
             </div>

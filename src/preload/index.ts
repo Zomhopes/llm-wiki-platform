@@ -24,6 +24,7 @@ const api: ElectronAPI = {
   resetPreferences: () => ipcRenderer.invoke('app:resetPreferences'),
   setEditorDirty: (dirty: boolean) => ipcRenderer.invoke('app:setEditorDirty', dirty),
   openUserDataDir: () => ipcRenderer.invoke('app:openUserDataDir'),
+  chooseOpenCodeSourceDirectory: () => ipcRenderer.invoke('opencode:chooseSourceDirectory'),
   pickDirectory: (title?: string) => ipcRenderer.invoke('app:pickDirectory', title),
   pickRawFiles: () => ipcRenderer.invoke('app:pickRawFiles'),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -87,7 +88,7 @@ const api: ElectronAPI = {
   restoreSnapshot: (snapshotId: string) => ipcRenderer.invoke('backup:restoreSnapshot', snapshotId),
   listTrash: () => ipcRenderer.invoke('backup:listTrash'),
   restoreTrash: (trashId: string) => ipcRenderer.invoke('backup:restoreTrash', trashId),
-  emptyTrash: () => ipcRenderer.invoke('backup:emptyTrash'),
+  emptyTrash: (workspaceId?: string) => ipcRenderer.invoke('backup:emptyTrash', workspaceId),
 
   // OpenCode Engine
   getOpenCodeStatus: () => ipcRenderer.invoke('opencode:getStatus'),
@@ -123,7 +124,7 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('opencode:saveCustomTask', input),
   deleteCustomOpenCodeTask: (taskId: string) => ipcRenderer.invoke('opencode:deleteCustomTask', taskId),
   listOpenCodeRuns: () => ipcRenderer.invoke('opencode:listRuns'),
-  clearOpenCodeRuns: () => ipcRenderer.invoke('opencode:clearRuns'),
+  clearOpenCodeRuns: (workspaceId?: string) => ipcRenderer.invoke('opencode:clearRuns', workspaceId),
   runOpenCodeTask: (input: RunOpenCodeTaskInput) => ipcRenderer.invoke('opencode:runTask', input),
   cancelOpenCodeRun: (runId: string) => ipcRenderer.invoke('opencode:cancelRun', runId),
   checkOpenCodeUpdate: () => ipcRenderer.invoke('opencode:checkUpdate'),
