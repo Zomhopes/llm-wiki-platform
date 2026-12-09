@@ -10,7 +10,7 @@ export function preprocessWikilinkImages(md: string): string {
     const clean = String(p1).trim().replace(/\\/g, '/').replace(/^\/+/, '')
     const encoded = clean.split('/').map((seg) => encodeImagePathSegment(seg)).join('/')
     return `![${clean}](wiki-asset://vault/${encoded})`
-  }))
+  }), { includeIndented: true })
 }
 
 export function postprocessWikilinkImages(md: string): string {

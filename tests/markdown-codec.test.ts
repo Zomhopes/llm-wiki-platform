@@ -170,3 +170,37 @@ it('preserves parenthesized image filenames, Windows slashes, nested list contin
     { level: 2, text: 'Using for SSRF' }
   ])
 })
+
+it('skips 4-space indented code blocks when preprocessing wikilink images while keeping nested list continuations', () => {
+  const withIndentedCode = [
+    '正文示例：',
+    '',
+    '    ![[a.png]]',
+    '',
+    '真实图片 ![[real.png]]'
+  ].join('\n')
+  const preview = preprocessWikilinkImages(withIndentedCode)
+  expect(preview).toContain('    ![[a.png]]')
+  expect(preview).not.toContain('wiki-asset://vault/a.png')
+  expect(preview).toContain('![real.png](wiki-asset://vault/real.png)')
+  const fencedByMilkdown = preview.replace('    ![[a.png]]', '```\n![[a.png]]\n```')
+  expect(postprocessWikilinkImages(fencedByMilkdown)).toBe([
+    '正文示例：',
+    '',
+    '```',
+    '![[a.png]]',
+    '```',
+    '',
+    '真实图片 ![[real.png]]'
+  ].join('\n'))
+
+  const nestedList = [
+    '- Outer',
+    '  - Inner',
+    '',
+    '    Continuation with ![[nested.png]]'
+  ].join('\n')
+  const nestedPreview = preprocessWikilinkImages(nestedList)
+  expect(nestedPreview).toContain('![nested.png](wiki-asset://vault/nested.png)')
+  expect(postprocessWikilinkImages(nestedPreview)).toBe(nestedList)
+})

@@ -129,11 +129,15 @@ function stripFencedAndInlineCode(input: string): string {
   )
 }
 
-function transformOutsideCode(input: string, transform: (segment: string) => string): string {
+function transformOutsideCode(
+  input: string,
+  transform: (segment: string) => string,
+  options?: { includeIndented?: boolean }
+): string {
   return transformCodeBlocks(input.replace(/\r\n/g, '\n'),
     (text) => splitInlineCodeSegments(text).map((segment) => segment.isCode ? segment.text : transform(segment.text)).join(''),
     identity,
-    false
+    options?.includeIndented ?? false
   )
 }
 
