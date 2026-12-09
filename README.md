@@ -120,7 +120,7 @@ llm-wiki-platform/
 ├── tests/                    # Isolated Vitest suites (run inside os.tmpdir())
 ├── .github/workflows/        # CI checks & automated macOS DMG + Windows NSIS release workflow
 ├── electron-builder.yml      # macOS arm64 DMG & Windows x64 NSIS packaging config
-├── CHANGELOG.md              # Release notes (English, current: v1.0.17) | CHANGELOG.zh-CN.md (中文)
+├── CHANGELOG.md              # Release notes (English, current: v1.0.18) | CHANGELOG.zh-CN.md (中文)
 └── AGENTS.md                 # Architecture invariants & developer guidelines
 ```
 

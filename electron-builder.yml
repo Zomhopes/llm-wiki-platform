@@ -6,6 +6,7 @@ directories:
   output: release
 files:
   - out/**/*
+  - "!out/playwright-results/**"
   - package.json
   - "!opencode-dev/**"
   - "!milkdown/**"

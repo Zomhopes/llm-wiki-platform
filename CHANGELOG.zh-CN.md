@@ -2,6 +2,30 @@
 
 > 英文版见 [CHANGELOG.md](./CHANGELOG.md)。
 
+## [1.0.18] - 2026-12-09
+
+### 性能与架构
+
+- **检索与体检中心移出主进程（`worker_threads`）**：
+  - 将 `wiki:searchBM25` 与 `health:run` 从 Electron 主线程迁至独立常驻工作线程（`out/main/wiki-worker.js`），通过 `WikiWorkerClient` 提供单请求超时保护、异常自动重建与退出前 `dispose()` 清理，消除大知识库下的主进程卡顿风险。
+  - 为 BM25 索引新增按库失效标记（`invalidateVaultBm25Cache`）与 30 秒保底刷新窗口：未发生写盘或外部变更时跳过 `walkMarkdownFiles` 与逐文件 `statSync` 全量扫描，直接内存评分。
+  - 新增 `tests/wiki-worker.test.ts` 真实工作线程集成测试，并将 `out/main/wiki-worker.js` 纳入 `tests/bundle-cjs-smoke.test.ts` 外部依赖冒烟校验。
+
+### 修复与双语完善
+
+- **修复缩进代码块内图片嵌入被改坏的回归**：
+  - 为 `transformOutsideCode()` 增加可选 `includeIndented` 参数并在 `preprocessWikilinkImages()` 中启用，跳过 4 空格缩进代码块中的 `![[a.png]]` 示例（避免经 Milkdown 序列化为围栏代码块后永久残留 `wiki-asset://` 链接），同时保持嵌套列表 4 空格续行的正常往返还原。
+- **主进程服务层 72 处中文报错全面国际化**：
+  - 新增 `src/main/services/main-i18n.ts` 并与主进程语言切换保持同步，将 `opencode-manager`、`safety`、`workspace`、`wiki-engine`、`raw-ingest`、`raw-manager` 中全部 72 处硬编码中文 `new Error(...)` 迁入 `zh-CN` / `en` 双语字典，消除英文界面下的中文报错泄露。
+  - 在 `tests/i18n.test.ts` 新增基于 TypeScript AST 的静态防回归扫描与英文运行时报错校验。
+
+### 质量保障与 CI
+
+- **ESLint（`react-hooks`）、Windows CI 矩阵与 Electron E2E 冒烟**：
+  - 引入精简 ESLint 9 Flat Config（`eslint.config.mjs`）与 `pnpm run lint`，强制校验 `react-hooks/rules-of-hooks` 防止 Hooks 顺序白屏回归。
+  - 扩展 `.github/workflows/ci.yml` 为 `[macos-latest, windows-latest]` 双平台矩阵，并调整为先构建再跑单测，使 CJS 产物检查与 Worker 集成测试在双平台 CI 全量生效。
+  - 新增基于 Playwright `_electron` 的端到端冒烟测试（`pnpm run test:e2e`，`e2e/smoke.spec.ts`），在隔离临时目录与临时库中自动验证首屏无白屏零报错、Wiki 页面加载及 Crepe ↔ 源码双模编辑保存无损，并接入 macOS CI 流水线。
+
 ## [1.0.17] - 2026-12-06
 
 ### 修复与加固

@@ -2,6 +2,30 @@
 
 > For detailed Chinese release notes, see [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md).
 
+## [1.0.18] - 2026-12-09
+
+### Performance & Architecture
+
+- **Offloaded BM25 Search & Health Checks to Worker Thread**:
+  - Moved `wiki:searchBM25` and `health:run` off the Electron main thread into a dedicated persistent Node `worker_threads` bundle (`out/main/wiki-worker.js`) managed by `WikiWorkerClient` with per-request timeout, automatic respawn, and clean shutdown on `before-quit`.
+  - Added per-vault dirty invalidation (`invalidateVaultBm25Cache`) with a 30-second fallback staleness window so repeated BM25 queries skip full directory walks and `fs.statSync` scans until vault mutations occur.
+  - Added real compiled-worker integration tests (`tests/wiki-worker.test.ts`) and included `out/main/wiki-worker.js` in `tests/bundle-cjs-smoke.test.ts`.
+
+### Fixed & Localized
+
+- **Indented Code Block Wikilink Image Protection**:
+  - Added optional `includeIndented` support to `transformOutsideCode()` and enabled it in `preprocessWikilinkImages()` so 4-space indented code examples like `    ![[a.png]]` are no longer rewritten to `wiki-asset://` and permanently corrupted when Milkdown serializes them as fenced code blocks, while preserving nested list continuations.
+- **Full Main-Process Service Error Localization (i18n)**:
+  - Migrated all 72 hardcoded Chinese `new Error(...)` throws across `src/main/services/` (`opencode-manager`, `safety`, `workspace`, `wiki-engine`, `raw-ingest`, `raw-manager`) into the shared `zh-CN` / `en` dictionaries via `main-i18n.ts`, synchronized with app language switches.
+  - Added AST-based static scanning and runtime English error assertions in `tests/i18n.test.ts` to prevent future hardcoded CJK error regressions.
+
+### Quality & CI
+
+- **ESLint (`react-hooks`), Windows CI Matrix & Playwright Electron E2E**:
+  - Added ESLint 9 flat config (`eslint.config.mjs`) with `eslint-plugin-react-hooks` (`rules-of-hooks: error`, `exhaustive-deps: warn`) and `pnpm run lint`.
+  - Expanded `.github/workflows/ci.yml` to run across `[macos-latest, windows-latest]` with build-before-test ordering so CJS bundle smoke and worker tests run in CI.
+  - Added deterministic Playwright `_electron` E2E smoke coverage (`pnpm run test:e2e`, `e2e/smoke.spec.ts`) verifying Dashboard startup, zero runtime errors, and Crepe ↔ Source mode round-trip editing/saving in isolated temp directories, integrated into macOS CI.
+
 ## [1.0.17] - 2026-12-06
 
 ### Fixed
