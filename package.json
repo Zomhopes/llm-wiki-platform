@@ -21,6 +21,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint src",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "sync:providers": "node scripts/generate-opencode-providers.mjs",
     "icon:win": "node scripts/generate-win-icon.mjs",
     "fetch:opencode": "node scripts/fetch-opencode.mjs",
@@ -52,6 +53,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/vite": "^4.1.11",
     "@types/diff": "^7.0.2",
     "@types/js-yaml": "^4.0.9",
