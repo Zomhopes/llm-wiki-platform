@@ -20,6 +20,7 @@ import type {
   RawIngestWarning
 } from '@shared/types'
 import { translate } from '@shared/i18n'
+import { tMain } from './main-i18n'
 import { serializeMarkdownDoc } from './markdown-codec'
 import {
   ALLOWED_RAW_ATTACHMENT_EXTS,
@@ -121,11 +122,11 @@ export function archiveRawAttachment(
 ): string {
   const realRoot = resolveRealOrLexical(vaultRoot)
   if (!fs.existsSync(sourceFilePath) || !fs.statSync(sourceFilePath).isFile()) {
-    throw new Error(`源文件不存在：${path.basename(sourceFilePath)}`)
+    throw new Error(tMain('err.raw.sourceMissing', { path: path.basename(sourceFilePath) }, language))
   }
   const ext = path.extname(sourceFilePath).toLowerCase()
   if (!ALLOWED_RAW_ATTACHMENT_EXTS.has(ext)) {
-    throw new Error(`不支持归档的文件格式：${ext || path.basename(sourceFilePath)}`)
+    throw new Error(tMain('err.raw.unsupportedArchiveFormat', { type: ext || path.basename(sourceFilePath) }, language))
   }
   const baseNoExt = sanitizeFileBaseName(path.basename(sourceFilePath), 'attachment')
   let candidateRel = `raw/_attachments/${baseNoExt}${ext}`

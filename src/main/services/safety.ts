@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { maskCodeBlocks } from '@shared/markdown-syntax'
 import type { BackupSnapshot, TrashItem } from '@shared/types'
+import { tMain } from './main-i18n'
 import { buildAugmentedEnv } from './runtime-env'
 
 const execFileAsync = promisify(execFile)
@@ -98,7 +99,7 @@ export function writeFileAtomic(filePath: string, content: string | Buffer, mode
 export function moveFileSafe(src: string, dst: string): void {
   fs.mkdirSync(path.dirname(dst), { recursive: true })
   if (fs.existsSync(dst)) {
-    throw new Error(`目标位置已存在同名文件：${path.basename(dst)}`)
+    throw new Error(tMain('err.safety.destinationFileExists', { path: path.basename(dst) }))
   }
   try {
     renameReplacingFile(src, dst)
@@ -112,7 +113,7 @@ export function moveFileSafe(src: string, dst: string): void {
     )
     let installed = false
     try {
-      if (fs.existsSync(dst)) throw new Error(`目标位置已存在同名文件：${path.basename(dst)}`)
+      if (fs.existsSync(dst)) throw new Error(tMain('err.safety.destinationFileExists', { path: path.basename(dst) }))
       fs.copyFileSync(src, tmpDst)
       renameReplacingFile(tmpDst, dst)
       installed = true
@@ -131,7 +132,7 @@ export function moveFileSafe(src: string, dst: string): void {
 export function assertSafeEntryId(id: string, label = 'ID'): string {
   const clean = id.trim()
   if (!clean || clean === '.' || clean === '..' || !/^[0-9A-Za-z._-]+$/.test(clean)) {
-    throw new Error(`非法的${label}：${id}`)
+    throw new Error(tMain('err.safety.invalidId', { label, id }))
   }
   return clean
 }
@@ -182,7 +183,7 @@ export function assertInsideVault(vaultRoot: string, relOrAbsPath: string): stri
   const rootKey = pathCompareKey(rootReal)
   const candKey = pathCompareKey(candidateReal)
   if (candKey !== rootKey && !candKey.startsWith((rootKey.endsWith(path.sep) ? rootKey : rootKey + path.sep))) {
-    throw new Error(`权限拒绝：路径越出知识库根目录 (${relOrAbsPath})`)
+    throw new Error(tMain('err.safety.pathOutsideVault', { path: relOrAbsPath }))
   }
   return candidateReal
 }
@@ -196,7 +197,7 @@ export function assertMaintenanceWritable(vaultRoot: string, relPath: string): s
   const norm = normalizeRelPath(path.relative(resolveRealOrLexical(vaultRoot), abs))
   const normLower = norm.toLowerCase()
   if (normLower === 'raw' || normLower.startsWith('raw/')) {
-    throw new Error(`权限拒绝：raw/ 为只读原始资料层，禁止维护接口写入 (${norm})`)
+    throw new Error(tMain('err.safety.rawReadOnly', { path: norm }))
   }
   const allowedRoots = ['wiki/', 'scripts/']
   const allowedFiles = new Set(
@@ -208,7 +209,7 @@ export function assertMaintenanceWritable(vaultRoot: string, relPath: string): s
   const isAllowed =
     allowedFiles.has(checkPath) || allowedRoots.some((prefix) => checkPath.startsWith(prefix))
   if (!isAllowed) {
-    throw new Error(`权限拒绝：维护层不可写入该路径 (${norm})`)
+    throw new Error(tMain('err.safety.maintenanceWriteDenied', { path: norm }))
   }
   return abs
 }
@@ -248,11 +249,11 @@ export function assertRawMarkdownPath(
   const normKey = pathCompareKey(norm)
   const rawPrefix = pathCompareKey('raw/')
   if (!normKey.startsWith(rawPrefix) || normKey === rawPrefix) {
-    throw new Error(`权限拒绝：仅允许操作 raw/ 子目录下的文件 (${norm})`)
+    throw new Error(tMain('err.safety.rawPathRequired', { path: norm }))
   }
   const subRel = norm.slice('raw/'.length)
   if (!subRel.toLowerCase().endsWith('.md')) {
-    throw new Error(`格式限制：当前仅支持 .md 格式源文件（收到：${path.basename(subRel)}）`)
+    throw new Error(tMain('err.safety.rawMarkdownRequired', { name: path.basename(subRel) }))
   }
   const subLower = subRel.toLowerCase()
   const segmentsLower = subLower.split('/')
@@ -261,10 +262,10 @@ export function assertRawMarkdownPath(
     const cleanIg = normalizeRelPath(ig).replace(/^raw\//i, '').replace(/\/+$/, '').toLowerCase()
     if (!cleanIg) continue
     if (subLower === cleanIg || subLower.startsWith(cleanIg + '/')) {
-      throw new Error(`权限拒绝：受保护的忽略目录禁止修改 (${norm})`)
+      throw new Error(tMain('err.safety.ignoredDirectory', { path: norm }))
     }
     if (!cleanIg.includes('/') && segmentsLower.includes(cleanIg)) {
-      throw new Error(`权限拒绝：受保护的忽略目录禁止修改 (${norm})`)
+      throw new Error(tMain('err.safety.ignoredDirectory', { path: norm }))
     }
   }
   return abs
@@ -279,21 +280,21 @@ export function assertRawAttachmentPath(vaultRoot: string, relPath: string): str
   const normKey = pathCompareKey(norm)
   const attachPrefix = pathCompareKey('raw/_attachments/')
   if (!normKey.startsWith(attachPrefix) || normKey === attachPrefix) {
-    throw new Error(`权限拒绝：原件归档路径必须位于 raw/_attachments/ 下 (${norm})`)
+    throw new Error(tMain('err.safety.attachmentPathRequired', { path: norm }))
   }
   const ext = path.extname(norm).toLowerCase()
   if (!ALLOWED_RAW_ATTACHMENT_EXTS.has(ext)) {
-    throw new Error(`格式限制：不支持的原件归档扩展名 (${ext || path.basename(norm)})`)
+    throw new Error(tMain('err.safety.unsupportedAttachmentExtension', { type: ext || path.basename(norm) }))
   }
   return abs
 }
 
 function getWorkspaceStateBase(stateDir: string, directory: string, vaultId: string): string {
-  const id = assertSafeEntryId(vaultId, '工作区 ID')
+  const id = assertSafeEntryId(vaultId, tMain('err.safety.workspaceIdLabel'))
   const base = assertInsideVault(stateDir, directory)
   const workspaceBase = assertInsideVault(base, id)
   if (pathCompareKey(workspaceBase) !== pathCompareKey(path.join(base, id))) {
-    throw new Error(`非法的工作区目录：${id}`)
+    throw new Error(tMain('err.safety.invalidWorkspaceDirectory', { id }))
   }
   return workspaceBase
 }
@@ -333,7 +334,7 @@ export function createSnapshot(
       if (storedFiles.has(key)) continue
       const stat = fs.statSync(src, { throwIfNoEntry: false })
       if (!stat) continue
-      if (!stat.isFile()) throw new Error(`无法备份非文件路径：${safeRel}`)
+      if (!stat.isFile()) throw new Error(tMain('err.safety.backupRequiresFile', { path: safeRel }))
       const dst = assertInsideVault(filesDir, safeRel)
       fs.mkdirSync(path.dirname(dst), { recursive: true })
       fs.copyFileSync(src, dst)
@@ -447,7 +448,7 @@ export function pruneSnapshots(stateDir: string, vaultId: string, maxSnapshots =
   const toDelete = finalized.filter((snap) => snap.id !== keepId).slice(keepId ? maxSnapshots - 1 : maxSnapshots)
   let removed = 0
   for (const snap of toDelete) {
-    const safeId = assertSafeEntryId(snap.id, '快照 ID')
+    const safeId = assertSafeEntryId(snap.id, tMain('err.safety.snapshotIdLabel'))
     const snapDir = assertInsideVault(base, safeId)
     if (fs.existsSync(snapDir)) {
       fs.rmSync(snapDir, { recursive: true, force: true })
@@ -464,7 +465,7 @@ export function recordSnapshotCreatedFiles(
   createdRelPaths: string[]
 ): void {
   if (createdRelPaths.length === 0) return
-  const safeId = assertSafeEntryId(snapshotId, '快照 ID')
+  const safeId = assertSafeEntryId(snapshotId, tMain('err.safety.snapshotIdLabel'))
   const base = getBackupBase(stateDir, vaultId)
   const snapDir = assertInsideVault(base, safeId)
   const metaPath = path.join(snapDir, 'meta.json')
@@ -487,7 +488,7 @@ export function commitSnapshot(
   snapshotId: string,
   maxSnapshots = defaultMaxSnapshots
 ): void {
-  const safeId = assertSafeEntryId(snapshotId, '快照 ID')
+  const safeId = assertSafeEntryId(snapshotId, tMain('err.safety.snapshotIdLabel'))
   const base = getBackupBase(stateDir, vaultId)
   const snapDir = assertInsideVault(base, safeId)
   const metaPath = path.join(snapDir, 'meta.json')
@@ -532,12 +533,12 @@ export function restoreSnapshot(
   vaultRoot: string,
   snapshotId: string
 ): { restored: string[]; removed: string[] } {
-  const safeId = assertSafeEntryId(snapshotId, '快照 ID')
+  const safeId = assertSafeEntryId(snapshotId, tMain('err.safety.snapshotIdLabel'))
   const base = getBackupBase(stateDir, vaultId)
   const snapDir = assertInsideVault(base, safeId)
   const metaPath = path.join(snapDir, 'meta.json')
   if (!fs.existsSync(metaPath)) {
-    throw new Error(`快照不存在：${snapshotId}`)
+    throw new Error(tMain('err.safety.snapshotMissing', { id: snapshotId }))
   }
   const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as BackupSnapshot
   const filesDir = path.join(snapDir, 'files')
@@ -548,12 +549,12 @@ export function restoreSnapshot(
     try {
       const src = assertInsideVault(filesDir, rel)
       if (!fs.statSync(src, { throwIfNoEntry: false })?.isFile()) {
-        throw new Error(`快照缺少备份文件：${rel}`)
+        throw new Error(tMain('err.safety.snapshotFileMissing', { path: rel }))
       }
       const dst = assertSnapshotTarget(vaultRoot, rel)
       const dstStat = fs.lstatSync(dst, { throwIfNoEntry: false })
       if (dstStat && !dstStat.isFile()) {
-        throw new Error(`无法覆写非文件路径：${rel}`)
+        throw new Error(tMain('err.safety.overwriteRequiresFile', { path: rel }))
       }
       plan.set(pathCompareKey(dst), { rel, src, dst })
     } catch (err) {
@@ -569,7 +570,7 @@ export function restoreSnapshot(
       if (plan.has(key)) continue
       const stat = fs.lstatSync(dst, { throwIfNoEntry: false })
       if (!stat) continue
-      if (!stat.isFile()) throw new Error(`无法移除非文件路径：${rel}`)
+      if (!stat.isFile()) throw new Error(tMain('err.safety.removeRequiresFile', { path: rel }))
       removePlan.set(key, { rel, dst })
     } catch (err) {
       errors.push(err)
@@ -619,7 +620,7 @@ export function softDeleteRawFile(
   const realRoot = resolveRealOrLexical(vaultRoot)
   const abs = assertRawMarkdownPath(realRoot, rawRelPath, ignoredRawDirs)
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-    throw new Error(`源文件不存在：${rawRelPath}`)
+    throw new Error(tMain('err.safety.sourceMissing', { path: rawRelPath }))
   }
   const normRel = normalizeRelPath(path.relative(realRoot, abs))
   const stat = fs.statSync(abs)
@@ -701,7 +702,7 @@ export function listTrash(stateDir: string, vaultId: string): TrashItem[] {
 }
 
 export function peekTrashItem(stateDir: string, vaultId: string, trashId: string): TrashItem | null {
-  const safeId = assertSafeEntryId(trashId, '回收站 ID')
+  const safeId = assertSafeEntryId(trashId, tMain('err.safety.trashIdLabel'))
   const base = getTrashBase(stateDir, vaultId)
   const trashDir = assertInsideVault(base, safeId)
   const metaPath = path.join(trashDir, 'meta.json')
@@ -720,25 +721,26 @@ export function restoreTrashItem(
   trashId: string,
   ignoredRawDirs?: string[]
 ): TrashItem {
-  const safeId = assertSafeEntryId(trashId, '回收站 ID')
+  const safeId = assertSafeEntryId(trashId, tMain('err.safety.trashIdLabel'))
   const base = getTrashBase(stateDir, vaultId)
   const trashDir = assertInsideVault(base, safeId)
   const metaPath = path.join(trashDir, 'meta.json')
   const payloadPath = path.join(trashDir, 'payload.md')
   if (!fs.existsSync(metaPath) || !fs.existsSync(payloadPath)) {
-    throw new Error(`回收站记录不存在：${trashId}`)
+    throw new Error(tMain('err.safety.trashItemMissing', { id: trashId }))
   }
   const item = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as TrashItem
   const dst = assertRawMarkdownPath(vaultRoot, item.originalRelPath, ignoredRawDirs)
   if (fs.existsSync(dst)) {
-    throw new Error(`目标位置已存在同名文件：${item.originalRelPath}`)
+    throw new Error(tMain('err.safety.destinationFileExists', { path: item.originalRelPath }))
   }
   const attachPayload = path.join(trashDir, 'attachment.bin')
-  const attachDst = item.attachmentRelPath && fs.existsSync(attachPayload)
-    ? assertRawAttachmentPath(vaultRoot, item.attachmentRelPath)
-    : undefined
-  if (attachDst && fs.existsSync(attachDst)) {
-    throw new Error(`目标位置已存在同名附件：${item.attachmentRelPath}`)
+  let attachDst: string | undefined
+  if (item.attachmentRelPath && fs.existsSync(attachPayload)) {
+    attachDst = assertRawAttachmentPath(vaultRoot, item.attachmentRelPath)
+    if (fs.existsSync(attachDst)) {
+      throw new Error(tMain('err.safety.destinationAttachmentExists', { path: item.attachmentRelPath }))
+    }
   }
 
   moveFileSafe(payloadPath, dst)
@@ -873,7 +875,7 @@ export async function manualGitCommit(
   const cleanMsg = message.trim() || `Update wiki (${formatDateYYYYMMDD()})`
   const status = await getGitStatus(vaultRoot)
   if (!status.isGitRepo) {
-    throw new Error('当前知识库未初始化 Git 仓库')
+    throw new Error(tMain('err.safety.gitRepositoryMissing'))
   }
   if (status.changedFiles === 0) {
     return { committed: false, output: '工作区干净，没有需要提交的变更' }

@@ -31,6 +31,7 @@ import {
   wrapReportPrompt
 } from '@shared/opencode-proposal'
 import { translate, type AppLanguage } from '@shared/i18n'
+import { tMain } from './main-i18n'
 import type {
   OpenCodeApiStyle,
   OpenCodeConfigData,
@@ -322,10 +323,10 @@ export class OpenCodeManager {
       try {
         check = JSON.parse(data.rawJson)
       } catch (e) {
-        throw new Error(`配置 JSON 语法错误：${e instanceof Error ? e.message : String(e)}`)
+        throw new Error(tMain('err.oc.configJsonSyntax', { detail: e instanceof Error ? e.message : String(e) }, this.language))
       }
       if (!isPlainObject(check)) {
-        throw new Error('opencode.json 顶层必须是一个 JSON 对象')
+        throw new Error(tMain('err.oc.configMustBeObject', undefined, this.language))
       }
       this.writeRawConfigObject(check)
       return this.readConfig()
@@ -440,11 +441,11 @@ export class OpenCodeManager {
       .replace(/[^a-z0-9._-]+/g, '-')
       .replace(/^-+|-+$/g, '')
     if (!normalizedId) {
-      throw new Error('Provider ID 不能为空（请使用英文字母、数字或连字符）')
+      throw new Error(tMain('err.oc.providerIdRequired', undefined, this.language))
     }
     const builtin = BUILTIN_PROVIDER_MAP.get(rawId) ?? BUILTIN_PROVIDER_MAP.get(normalizedId)
     if (input.isCustom && builtin) {
-      throw new Error(`Provider ID「${builtin.id}」与内置服务商重名，请使用其他自定义 ID`)
+      throw new Error(tMain('err.oc.providerIdReserved', { id: builtin.id }, this.language))
     }
     const id = builtin ? builtin.id : normalizedId
 
@@ -470,7 +471,7 @@ export class OpenCodeManager {
       }
     } else {
       if (!cleanUrl) {
-        throw new Error('自定义 Provider 必须填写 Base URL')
+        throw new Error(tMain('err.oc.providerBaseUrlRequired', undefined, this.language))
       }
       existingOpts.baseURL = cleanUrl
       existing.name = input.name?.trim() || existing.name || id
@@ -531,7 +532,7 @@ export class OpenCodeManager {
   }): OpenCodeConfigData {
     const full = input.fullModelId.trim()
     if (!full || !full.includes('/')) {
-      throw new Error('默认模型格式需为 provider/model')
+      throw new Error(tMain('err.oc.invalidDefaultModel', undefined, this.language))
     }
     const slashIdx = full.indexOf('/')
     const providerId = full.slice(0, slashIdx)
@@ -606,7 +607,7 @@ export class OpenCodeManager {
     const remoteModels = new Map<string, { id: string; name?: string }>()
 
     if (baseURL && /^https?:\/\//i.test(baseURL) && !baseURL.includes('${')) {
-      const probe = await probeRemoteModels(baseURL, apiKey, apiStyle)
+      const probe = await probeRemoteModels(baseURL, apiKey, apiStyle, this.language)
       probeStatus = probe.status
       probeMessage = probe.message
       for (const m of probe.models) {
@@ -838,12 +839,12 @@ export class OpenCodeManager {
     const description = String(input?.description ?? '').trim()
     const badge = String(input?.badge ?? '').trim() || '自定义'
     if (!name || !prompt) {
-      throw new Error('自定义任务的名称和任务目标不能为空')
+      throw new Error(tMain('err.oc.customTaskFieldsRequired', undefined, this.language))
     }
 
     const rawId = String(input?.id ?? '').trim()
     if (rawId && (BUILTIN_TASK_IDS.has(rawId) || LEGACY_BUILTIN_TEMPLATE_IDS.has(rawId))) {
-      throw new Error('内置固定任务不可修改')
+      throw new Error(tMain('err.oc.builtinTaskEditDenied', undefined, this.language))
     }
 
     const customs = this.readCustomTemplates()
@@ -866,9 +867,9 @@ export class OpenCodeManager {
 
   deleteCustomTask(taskId: string): OpenCodeTemplate[] {
     const cleanId = String(taskId ?? '').trim()
-    if (!cleanId) throw new Error('任务 ID 不能为空')
+    if (!cleanId) throw new Error(tMain('err.oc.taskIdRequired', undefined, this.language))
     if (BUILTIN_TASK_IDS.has(cleanId) || LEGACY_BUILTIN_TEMPLATE_IDS.has(cleanId)) {
-      throw new Error('内置固定任务不可删除')
+      throw new Error(tMain('err.oc.builtinTaskDeleteDenied', undefined, this.language))
     }
     const customs = this.readCustomTemplates().filter((t) => t.id !== cleanId)
     this.writeCustomTemplates(customs)
@@ -877,7 +878,7 @@ export class OpenCodeManager {
 
   saveTemplates(templates: OpenCodeTemplate[]): OpenCodeTemplate[] {
     if (!Array.isArray(templates)) {
-      throw new Error('任务模板列表格式无效')
+      throw new Error(tMain('err.oc.invalidTemplateList', undefined, this.language))
     }
     const customs: OpenCodeTemplate[] = []
     const seen = new Set<string>()
@@ -887,7 +888,7 @@ export class OpenCodeManager {
       const name = String(t?.name ?? '').trim()
       const prompt = String(t?.prompt ?? '').trim()
       if (!id || !name || !prompt) {
-        throw new Error(`第 ${idx + 1} 个任务模板的名称和 Prompt 不能为空`)
+        throw new Error(tMain('err.oc.templateFieldsRequired', { number: idx + 1 }, this.language))
       }
       if (BUILTIN_TASK_IDS.has(id) || LEGACY_BUILTIN_TEMPLATE_IDS.has(id) || seen.has(id)) {
         continue
@@ -951,12 +952,12 @@ export class OpenCodeManager {
     workspaceId?: string
   ): Promise<OpenCodeRun> {
     if (this.binaryOpRunning || (this.executeReserved && input.phase !== 'execute') || this.activeProcs.size > 0) {
-      throw new Error('当前已有 AI 协作任务正在执行中，请等待完成或取消后再启动新任务')
+      throw new Error(tMain('err.oc.taskAlreadyRunning', undefined, this.language))
     }
     this.ensureConfigExists()
     const resolved = this.resolveBinary()
     if (!resolved.path) {
-      throw new Error('未找到内置 OpenCode 可执行文件，请先编译或更新 OpenCode')
+      throw new Error(tMain('err.oc.executableMissing', undefined, this.language))
     }
 
     const phase = input.phase ?? 'report'
@@ -1277,16 +1278,16 @@ export class OpenCodeManager {
 
   async rebuildFromSource(sourcePath: string, scriptPath: string): Promise<OpenCodeStatus> {
     if (process.platform === 'win32') {
-      throw new Error('Windows 版已内置开箱即用的 OpenCode 引擎，暂不支持本地 bash 源码重编，请使用「检查在线更新」升级。')
+      throw new Error(tMain('err.oc.windowsRebuildUnsupported', undefined, this.language))
     }
     if (this.binaryOpRunning || this.activeProcs.size > 0 || this.hasActiveExecuteRun()) {
       throw new Error(translate(this.language, 'ocManager.binaryBusy'))
     }
     if (!fs.existsSync(sourcePath)) {
-      throw new Error(`OpenCode 源码目录不存在：${sourcePath}`)
+      throw new Error(tMain('err.oc.sourceDirectoryMissing', { path: sourcePath }, this.language))
     }
     if (!fs.existsSync(scriptPath)) {
-      throw new Error(`编译脚本不存在：${scriptPath}`)
+      throw new Error(tMain('err.oc.buildScriptMissing', { path: scriptPath }, this.language))
     }
     this.binaryOpRunning = true
     const hadPrev = fs.existsSync(this.userBinPath)
@@ -1302,7 +1303,7 @@ export class OpenCodeManager {
         timeout: 300_000
       })
       if (!fs.existsSync(stageBin)) {
-        throw new Error('新编译产物未生成')
+        throw new Error(tMain('err.oc.buildOutputMissing', undefined, this.language))
       }
       fs.chmodSync(stageBin, 0o755)
       const { stdout } = await execFileAsync(stageBin, ['--version'], {
@@ -1310,7 +1311,7 @@ export class OpenCodeManager {
         timeout: 8000
       })
       if (!stdout.trim()) {
-        throw new Error('新编译产物校验失败')
+        throw new Error(tMain('err.oc.buildVerificationFailed', undefined, this.language))
       }
       fs.renameSync(stageBin, this.userBinPath)
       if (fs.existsSync(prevBak)) fs.rmSync(prevBak, { force: true })
@@ -1339,7 +1340,7 @@ export class OpenCodeManager {
     const release = await fetchJson<{
       tag_name?: string
       assets?: { name: string; browser_download_url: string }[]
-    }>('https://api.github.com/repos/anomalyco/opencode/releases/latest')
+    }>('https://api.github.com/repos/anomalyco/opencode/releases/latest', this.language)
 
     const latestVersion = release.tag_name ?? null
     const asset = matchOpenCodeReleaseAsset(release.assets ?? [])
@@ -1362,7 +1363,7 @@ export class OpenCodeManager {
       throw new Error(translate(this.language, 'ocManager.binaryBusy'))
     }
     if (!isAllowedEntryAssetUrl(assetUrl)) {
-      throw new Error('权限拒绝：更新包地址必须是 GitHub Releases 官方 HTTPS 链接')
+      throw new Error(tMain('err.oc.releaseUrlDenied', undefined, this.language))
     }
     this.binaryOpRunning = true
     let tmpDir: string | undefined
@@ -1371,7 +1372,7 @@ export class OpenCodeManager {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-upd-'))
       const isZip = new URL(assetUrl).pathname.toLowerCase().endsWith('.zip')
       const archivePath = path.join(tmpDir, isZip ? 'pkg.zip' : 'pkg.tar.gz')
-      await downloadFile(assetUrl, archivePath)
+      await downloadFile(assetUrl, archivePath, this.language)
       const executable = path.join(tmpDir, OPENCODE_BIN_NAME)
       await extractReleaseExecutableToFile(archivePath, isZip, executable)
       if (process.platform !== 'win32') {
@@ -1381,7 +1382,7 @@ export class OpenCodeManager {
         env: buildAugmentedEnv(this.runtimeIsolatedEnv),
         timeout: 8000
       })
-      if (!stdout.trim()) throw new Error('更新后校验 --version 失败')
+      if (!stdout.trim()) throw new Error(tMain('err.oc.updateVersionCheckFailed', undefined, this.language))
       fs.mkdirSync(path.dirname(this.userBinPath), { recursive: true })
       fs.copyFileSync(executable, stageBin)
       if (process.platform !== 'win32') {
@@ -1565,7 +1566,8 @@ async function extractReleaseExecutableToFile(archivePath: string, isZip: boolea
 async function probeRemoteModels(
   baseURL: string,
   apiKey: string,
-  apiStyle: OpenCodeApiStyle
+  apiStyle: OpenCodeApiStyle,
+  language: AppLanguage
 ): Promise<{
   status: OpenCodeModelDetectResult['probeStatus']
   message: string
@@ -1606,12 +1608,12 @@ async function probeRemoteModels(
 
   try {
     let reqInfo = buildRequest(cleanBase)
-    let res = await requestJsonWithStatus(reqInfo.url, reqInfo.headers, 10_000)
+    let res = await requestJsonWithStatus(reqInfo.url, reqInfo.headers, language, 10_000)
 
     // Fallback to /v1/models when user enters a bare host for OpenAI/Anthropic-compatible relays
     if (res.statusCode === 404 && !useGoogleNative && !/\/v\d+(\/|$)/i.test(cleanBase)) {
       reqInfo = buildRequest(`${cleanBase}/v1`)
-      res = await requestJsonWithStatus(reqInfo.url, reqInfo.headers, 10_000)
+      res = await requestJsonWithStatus(reqInfo.url, reqInfo.headers, language, 10_000)
     }
 
     // Fallback to ?key= query param for Google-compatible servers/proxies that do not read x-goog-api-key
@@ -1619,6 +1621,7 @@ async function probeRemoteModels(
       res = await requestJsonWithStatus(
         `${cleanBase}/models?key=${encodeURIComponent(apiKey)}`,
         { Accept: 'application/json' },
+        language,
         10_000
       )
     }
@@ -1822,6 +1825,7 @@ const MAX_JSON_RESPONSE_BYTES = 10 * 1024 * 1024
 function requestJsonWithStatus(
   urlStr: string,
   headers: Record<string, string>,
+  language: AppLanguage,
   timeoutMs = 10_000,
   redirectsLeft = 5
 ): Promise<{ statusCode: number; json: unknown; rawText: string }> {
@@ -1830,11 +1834,11 @@ function requestJsonWithStatus(
     try {
       parsedUrl = new URL(urlStr)
     } catch {
-      reject(new Error(`无效的 URL：${sanitizeUrlForError(urlStr)}`))
+      reject(new Error(tMain('err.oc.invalidUrl', { url: sanitizeUrlForError(urlStr) }, language)))
       return
     }
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      reject(new Error(`不支持的协议：${parsedUrl.protocol}`))
+      reject(new Error(tMain('err.oc.unsupportedProtocol', { protocol: parsedUrl.protocol }, language)))
       return
     }
     const client = parsedUrl.protocol === 'http:' ? http : https
@@ -1851,21 +1855,21 @@ function requestJsonWithStatus(
         if (statusCode >= 300 && statusCode < 400 && res.headers.location) {
           res.resume()
           if (redirectsLeft <= 0) {
-            reject(new Error('重定向次数过多'))
+            reject(new Error(tMain('err.oc.tooManyRedirects', undefined, language)))
             return
           }
           let nextParsed: URL
           try {
             nextParsed = new URL(res.headers.location, parsedUrl)
           } catch {
-            reject(new Error('服务端返回无效的重定向地址'))
+            reject(new Error(tMain('err.oc.invalidRedirect', undefined, language)))
             return
           }
           const nextHeaders = stripAuthHeadersForCrossOrigin(headers, parsedUrl.origin, nextParsed.origin)
           if (parsedUrl.origin !== nextParsed.origin && nextParsed.searchParams.has('key')) {
             nextParsed.searchParams.delete('key')
           }
-          requestJsonWithStatus(nextParsed.toString(), nextHeaders, timeoutMs, redirectsLeft - 1).then(
+          requestJsonWithStatus(nextParsed.toString(), nextHeaders, language, timeoutMs, redirectsLeft - 1).then(
             resolve,
             reject
           )
@@ -1877,7 +1881,7 @@ function requestJsonWithStatus(
         res.on('data', (c: Buffer) => {
           totalBytes += c.length
           if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
-            res.destroy(new Error('服务端响应体积超过 10MB 上限'))
+            res.destroy(new Error(tMain('err.oc.responseTooLarge', undefined, language)))
             return
           }
           chunks.push(c)
@@ -1895,24 +1899,25 @@ function requestJsonWithStatus(
       }
     )
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`请求超时（>${Math.round(timeoutMs / 1000)}s）`))
+      req.destroy(new Error(tMain('err.oc.requestTimeout', { seconds: Math.round(timeoutMs / 1000) }, language)))
     })
     req.on('error', reject)
   })
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+async function fetchJson<T>(url: string, language: AppLanguage): Promise<T> {
   const res = await requestJsonWithStatus(
     url,
     { Accept: 'application/vnd.github+json' },
+    language,
     15_000,
     5
   )
   if (res.statusCode !== 200) {
-    throw new Error(`请求失败 (HTTP ${res.statusCode})`)
+    throw new Error(tMain('err.oc.requestFailed', { status: res.statusCode }, language))
   }
   if (res.json === null) {
-    throw new Error('响应 JSON 解析失败')
+    throw new Error(tMain('err.oc.responseJsonInvalid', undefined, language))
   }
   return res.json as T
 }
@@ -1920,6 +1925,7 @@ async function fetchJson<T>(url: string): Promise<T> {
 function downloadFile(
   urlStr: string,
   dest: string,
+  language: AppLanguage,
   timeoutMs = 60_000,
   redirectsLeft = 5
 ): Promise<void> {
@@ -1928,15 +1934,15 @@ function downloadFile(
     try {
       parsedUrl = new URL(urlStr)
     } catch {
-      reject(new Error(`无效的下载地址：${sanitizeUrlForError(urlStr)}`))
+      reject(new Error(tMain('err.oc.invalidDownloadUrl', { url: sanitizeUrlForError(urlStr) }, language)))
       return
     }
     if (parsedUrl.protocol !== 'https:') {
-      reject(new Error(`仅支持 HTTPS 安全下载（拒绝协议：${parsedUrl.protocol}）`))
+      reject(new Error(tMain('err.oc.downloadRequiresHttps', { protocol: parsedUrl.protocol }, language)))
       return
     }
     if (!isAllowedRedirectAssetUrl(parsedUrl)) {
-      reject(new Error(`权限拒绝：下载地址不在官方白名单内（${sanitizeUrlForError(urlStr)}）`))
+      reject(new Error(tMain('err.oc.downloadUrlDenied', { url: sanitizeUrlForError(urlStr) }, language)))
       return
     }
     const req = https.get(parsedUrl, { headers: { 'User-Agent': 'LLM-Wiki-Platform/1.0' } }, (res) => {
@@ -1944,22 +1950,22 @@ function downloadFile(
       if (code >= 300 && code < 400 && res.headers.location) {
         res.resume()
         if (redirectsLeft <= 0) {
-          reject(new Error('下载重定向次数过多'))
+          reject(new Error(tMain('err.oc.tooManyDownloadRedirects', undefined, language)))
           return
         }
         let nextUrl: string
         try {
           nextUrl = new URL(res.headers.location, parsedUrl).toString()
         } catch {
-          reject(new Error('下载重定向地址无效'))
+          reject(new Error(tMain('err.oc.invalidDownloadRedirect', undefined, language)))
           return
         }
-        downloadFile(nextUrl, dest, timeoutMs, redirectsLeft - 1).then(resolve, reject)
+        downloadFile(nextUrl, dest, language, timeoutMs, redirectsLeft - 1).then(resolve, reject)
         return
       }
       if (code !== 200) {
         res.resume()
-        reject(new Error(`下载失败 (HTTP ${code})`))
+        reject(new Error(tMain('err.oc.downloadFailed', { status: code }, language)))
         return
       }
       if (Number(res.headers['content-length']) > MAX_RELEASE_BYTES) {
@@ -1979,7 +1985,7 @@ function downloadFile(
 
     })
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`下载超时（>${Math.round(timeoutMs / 1000)}s）`))
+      req.destroy(new Error(tMain('err.oc.downloadTimeout', { seconds: Math.round(timeoutMs / 1000) }, language)))
     })
     req.on('error', reject)
   })

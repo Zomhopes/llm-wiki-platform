@@ -28,6 +28,7 @@ import {
 } from './markdown-codec'
 import { isIgnoredRawRel } from './raw-manager'
 import { getCategoryLabel, translate } from '@shared/i18n'
+import { tMain } from './main-i18n'
 import {
   assertInsideVault,
   assertMaintenanceWritable,
@@ -187,7 +188,7 @@ export function readWikiPage(vaultRoot: string, relPath: string): WikiPageDetail
   const abs = assertInsideVault(realRoot, relPath)
   const cleanRel = normalizeRelPath(path.relative(realRoot, abs))
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-    throw new Error(`Wiki 页面不存在：${cleanRel}`)
+    throw new Error(tMain('err.wiki.pageMissing', { path: cleanRel }))
   }
   const stat = fs.statSync(abs)
   const rawContent = fs.readFileSync(abs, 'utf-8')
@@ -1116,7 +1117,7 @@ export function appendManualLogEntry(
 ): LogDocumentData {
   const cleanTitle = String(input.title ?? '').replace(/[\r\n]+/g, ' ').trim()
   if (!cleanTitle) {
-    throw new Error('日志标题不能为空')
+    throw new Error(tMain('err.wiki.logTitleRequired'))
   }
   const cleanOpType =
     String(input.opType ?? '')
@@ -1138,7 +1139,7 @@ export function appendManualLogEntry(
       : 0
   const trimmedDate = typeof input.date === 'string' ? input.date.trim() : ''
   if (trimmedDate && !isValidCalendarDate(trimmedDate)) {
-    throw new Error(`非法的日志日期：${trimmedDate}（需为有效的 YYYY-MM-DD 日期）`)
+    throw new Error(tMain('err.wiki.invalidLogDate', { date: trimmedDate }))
   }
   const dateStr = trimmedDate || undefined
 

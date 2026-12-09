@@ -33,6 +33,7 @@ import type {
   WorkspaceInfo
 } from '@shared/types'
 import { translate } from '@shared/i18n'
+import { setMainLanguage } from './services/main-i18n'
 import {
   detectBundledWinRuntime,
   resolveBundledOpenCodeBin,
@@ -181,6 +182,7 @@ const openCodeManager = new OpenCodeManager(
   }
 )
 openCodeManager.setLanguage(settings.language)
+setMainLanguage(settings.language)
 
 function assertNoActiveAiExecute(): void {
   if (isQuitting || openCodeManager.hasActiveExecuteRun()) {
@@ -500,6 +502,7 @@ function registerIpcHandlers(): void {
     applyThemeSetting()
     setDefaultMaxSnapshots(settings.maxSnapshots)
     openCodeManager.setLanguage(settings.language)
+    setMainLanguage(settings.language)
     if (patch.language !== undefined) {
       refreshTrayMenu?.()
     }
@@ -519,6 +522,7 @@ function registerIpcHandlers(): void {
     applyThemeSetting()
     setDefaultMaxSnapshots(settings.maxSnapshots)
     openCodeManager.setLanguage(settings.language)
+    setMainLanguage(settings.language)
     refreshTrayMenu?.()
     if (app.isPackaged) {
       app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin })

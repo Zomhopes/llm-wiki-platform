@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { DeleteImpactPreview, RawFileDetail, RawTreeNode, TrashItem } from '@shared/types'
+import { tMain } from './main-i18n'
 import { extractWikiLinks, parseMarkdownDoc } from './markdown-codec'
 import {
   assertRawAttachmentPath,
@@ -259,7 +260,7 @@ export function readRawFileDetail(
   const realRoot = resolveRealOrLexical(vaultRoot)
   const abs = assertRawMarkdownPath(realRoot, rawRelPath, ignoredDirs)
   if (!fs.existsSync(abs)) {
-    throw new Error(`源文件不存在：${rawRelPath}`)
+    throw new Error(tMain('err.raw.sourceMissing', { path: rawRelPath }))
   }
   const cleanRel = normalizeRelPath(path.relative(realRoot, abs))
   const stat = fs.statSync(abs)

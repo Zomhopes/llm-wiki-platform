@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { AppSettings, CreateWorkspaceInput, WorkspaceInfo } from '@shared/types'
 import { DEFAULT_LANGUAGE, normalizeLanguage } from '@shared/i18n'
+import { tMain } from './main-i18n'
 import { buildAugmentedEnv } from './runtime-env'
 import {
   BROKEN_LINK_DETECTOR_PY,
@@ -157,7 +158,7 @@ export function renameWorkspace(
   name: string
 ): AppSettings {
   const cleanName = name.trim()
-  if (!cleanName) throw new Error('工作区名称不能为空')
+  if (!cleanName) throw new Error(tMain('err.workspace.nameRequired'))
   const workspaces = settings.workspaces.map((w) => (w.id === workspaceId ? { ...w, name: cleanName } : w))
   return saveSettings(stateDir, { ...settings, workspaces })
 }
@@ -202,7 +203,7 @@ export function importWorkspace(stateDir: string, settings: AppSettings, targetD
 } {
   const resolved = resolveRealOrLexical(path.resolve(targetDir))
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
-    throw new Error(`目录不存在：${resolved}`)
+    throw new Error(tMain('err.workspace.directoryMissing', { path: resolved }))
   }
   const existing = settings.workspaces.find((w) => pathCompareKey(resolveRealOrLexical(path.resolve(w.path))) === pathCompareKey(resolved))
   const now = new Date().toISOString()
@@ -234,22 +235,22 @@ export async function createWorkspaceScaffold(
 ): Promise<{ settings: AppSettings; workspace: WorkspaceInfo }> {
   const cleanName = input.name.trim()
   if (!cleanName || cleanName === '.' || cleanName === '..' || /[/:\\]/.test(cleanName)) {
-    throw new Error('知识库名称不能为空、不能为 . / .. 且不能包含斜杠')
+    throw new Error(tMain('err.workspace.invalidVaultName'))
   }
   const parentDir = input.parentDir.trim()
-  if (!parentDir || !path.isAbsolute(parentDir)) throw new Error('请选择有效的知识库上级目录')
+  if (!parentDir || !path.isAbsolute(parentDir)) throw new Error(tMain('err.workspace.invalidParentDirectory'))
   if (process.platform === 'win32' && (/[<>:"|?*\x00-\x1f]/.test(cleanName) ||
     cleanName.endsWith('.') || /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(cleanName))) {
-    throw new Error('知识库名称包含 Windows 保留名称或字符')
+    throw new Error(tMain('err.workspace.reservedVaultName'))
   }
   const targetDir = path.resolve(parentDir, cleanName)
   if (fs.existsSync(targetDir)) {
     const stat = fs.statSync(targetDir)
     if (!stat.isDirectory()) {
-      throw new Error(`目标路径已存在同名文件：${targetDir}`)
+      throw new Error(tMain('err.workspace.destinationIsFile', { path: targetDir }))
     }
     if (fs.readdirSync(targetDir).length > 0) {
-      throw new Error(`目标目录已存在且非空：${targetDir}`)
+      throw new Error(tMain('err.workspace.destinationNotEmpty', { path: targetDir }))
     }
   }
 
