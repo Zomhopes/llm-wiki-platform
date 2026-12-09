@@ -30,7 +30,7 @@ Built on a dual-engine architecture: a **deterministic zero-token local engine**
 - **Safe Cascading Deletion**: Protects against silent overwrites when creating `raw/*.md`; deleting raw files soft-deletes them into the platform trash, safely removes single-source `wiki/sources/` pages and `<!-- src:... -->` blocks, and flags unanchored legacy sentences for manual/AI review instead of blind deletion.
 - **Diagnostics & Full-Text Search**:
   - **Broken Link Checker v5** (same-page `#anchor` and relative `wiki/` resolution, path-traversal protection), Frontmatter/structure health audits, duplicate-aware orphan detection (exempting `wiki/sources/` and `wiki/maps/`), heuristic synonym candidate detection, and coverage gap analysis.
-  - **Local BM25 Search** across English & CJK text (strips YAML Frontmatter noise, supports symbol tokens like `C++`/`C#`, and uses incremental `mtimeMs/size` caching).
+  - **Local BM25 Search & Off-Main-Thread Execution**: Searches across English & CJK text (strips YAML Frontmatter noise, supports symbol tokens like `C++`/`C#`), offloads both BM25 search and health checks to a persistent Node `worker_threads` worker (`wiki-worker.ts`) with per-vault dirty invalidation and incremental `mtimeMs/size` caching so large vaults never block the UI.
   - **`index.md` Diff Sync & Dedicated Changelog View**: Preview unified diffs before updating `index.md`, browse `log.md` grouped by month with filters and wikilink previews, and append entries safely with pre-write snapshots.
 
 ### 2. Dual-Mode Markdown Editor (Milkdown Crepe + CodeMirror 6)
@@ -92,10 +92,12 @@ pnpm run fetch:opencode
 # 3. Start in Electron dev mode
 pnpm run dev
 
-# 4. Run typecheck, production build, and unit tests
+# 4. Run typecheck, lint, production build, unit tests, and Electron E2E smoke test
 pnpm run typecheck
+pnpm run lint
 pnpm run build
 pnpm test
+pnpm run test:e2e
 
 # 5. Package installers (output in release/)
 pnpm run dist:mac   # macOS arm64 DMG
@@ -109,7 +111,7 @@ pnpm run dist:win   # Windows x64 NSIS Setup.exe
 ```text
 llm-wiki-platform/
 ├── src/
-│   ├── main/                 # Electron main process, IPC, tray, wiki-asset://, scaffold & services
+│   ├── main/                 # Electron main process, IPC, worker_threads, tray, wiki-asset://, scaffold & services
 │   ├── preload/              # Sandboxed contextBridge preload API
 │   ├── shared/               # Types, bilingual i18n dictionaries, Markdown codec & proposal parser
 │   └── renderer/             # React 19 UI (8 pages, lazy-loaded editors & report drawers)
@@ -118,7 +120,9 @@ llm-wiki-platform/
 │   ├── build-opencode.sh     # Optional: build OpenCode from a local opencode-dev checkout
 │   └── generate-opencode-providers.mjs
 ├── tests/                    # Isolated Vitest suites (run inside os.tmpdir())
-├── .github/workflows/        # CI checks & automated macOS DMG + Windows NSIS release workflow
+├── e2e/                      # Playwright _electron smoke tests (isolated temp vault & userData)
+├── eslint.config.mjs         # ESLint 9 flat config with react-hooks rules
+├── .github/workflows/        # Cross-platform CI (macOS + Windows) & automated DMG/NSIS release workflow
 ├── electron-builder.yml      # macOS arm64 DMG & Windows x64 NSIS packaging config
 ├── CHANGELOG.md              # Release notes (English, current: v1.0.18) | CHANGELOG.zh-CN.md (中文)
 └── AGENTS.md                 # Architecture invariants & developer guidelines
@@ -131,7 +135,7 @@ llm-wiki-platform/
 - **Desktop**: Electron 36 + electron-vite 3 + electron-builder 26 (`macOS arm64` & `Windows x64`)
 - **Frontend**: React 19 + TypeScript 5.8 + Tailwind CSS 4 + Lucide Icons
 - **Editors**: `@milkdown/crepe` 7.23 + CodeMirror 6 + `js-yaml` + `diff`
-- **Testing**: Vitest 3.2
+- **Testing & Quality**: Vitest 3.2 + Playwright (`_electron` E2E) + ESLint 10 (`react-hooks`)
 
 ---
 

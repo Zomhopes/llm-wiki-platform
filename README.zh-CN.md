@@ -22,7 +22,7 @@
 - **方案 A 级联删除与老页安全防护**：支持新建 `raw/*.md` 防重名静默覆写保护；删除 `raw/*.md` 时自动软删至平台回收站，按用户自定义忽略目录过滤后安全清理单源 `wiki/sources/` 页（防止跨子目录同名误删）与对应 `<!-- src:... -->` 锚点块；**对无锚点的老页面残句绝不盲删**，标记交由 AI 语义精修处理。
 - **内置体检与本地检索**：
   - **断链检测 v5**（四重防护、同页 `#锚点` 与相对 `wiki/` 路径兼容、路径穿越拦截）、Frontmatter/类型结构健康检查、同名页感知孤儿页识别（自动豁免 `wiki/sources/` 来源页与 `wiki/maps/` 导航图页）、启发式同义合并候选（过滤版本变体并支持高关联出链跨语言召回）、覆盖率盲区分析。
-  - **本地 BM25 中英文全文检索**：剥离 Frontmatter 噪声、支持 `C++`/`C#` 等符号词、中文 bigram/unigram 差异加权与 `mtimeMs/size` 增量内存缓存。
+  - **本地 BM25 中英文全文检索与独立 Worker 线程**：剥离 Frontmatter 噪声、支持 `C++`/`C#` 等符号词与中文 bigram/unigram 差异加权；BM25 检索与健康体检均运行在常驻 Node `worker_threads` 线程（`wiki-worker.ts`）中，配合按库写盘/监听失效与 `mtimeMs/size` 增量内存缓存，大库检索不阻塞主界面。
   - **`index.md` Diff 同步与独立「变更日志」页**：支持 `index.md` Diff 同步预览（保留同名页手工简介与自定义区块）与一键更新；提供独立「变更日志」页面（`log.md` 全量按月倒序展示、关键词/类型/月份筛选、双链与路径点击预览、`log.md` 原文查看、写前自动快照与输入清洗校验，严格按时间倒序追加）。
 
 ### 2. 内置双模编辑器（Milkdown Crepe + CodeMirror 6）
@@ -100,10 +100,12 @@ pnpm run fetch:opencode
 # 3. 开发模式启动 Electron 应用
 pnpm run dev
 
-# 4. 类型检查、生产构建与单元测试
+# 4. 类型检查、静态规则检查、生产构建、单元测试与 Electron E2E 冒烟
 pnpm run typecheck
+pnpm run lint
 pnpm run build
 pnpm test
+pnpm run test:e2e
 
 # 5. 编译并打包安装包（产物输出在 release/ 目录）
 pnpm run dist:mac   # macOS arm64 DMG
