@@ -9,6 +9,7 @@ describe('Electron main & preload CJS bundle smoke check', () => {
   it('loads all external CommonJS require() dependencies without ERR_PACKAGE_PATH_NOT_EXPORTED or ERR_REQUIRE_ESM', () => {
     const bundlePaths = [
       path.join(projectRoot, 'out', 'main', 'index.js'),
+      path.join(projectRoot, 'out', 'main', 'wiki-worker.js'),
       path.join(projectRoot, 'out', 'preload', 'index.js')
     ]
 

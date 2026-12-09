@@ -800,7 +800,23 @@ interface IndexedDoc {
   tf: Map<string, number>
 }
 
-const bm25IndexCache = new Map<string, Map<string, IndexedDoc>>()
+interface VaultBm25Cache {
+  docs: Map<string, IndexedDoc>
+  lastScannedAt: number | null
+}
+
+const bm25IndexCache = new Map<string, VaultBm25Cache>()
+
+export function invalidateVaultBm25Cache(vaultRoot?: string): void {
+  if (vaultRoot !== undefined) {
+    const cached = bm25IndexCache.get(resolveRealOrLexical(vaultRoot))
+    if (cached) cached.lastScannedAt = null
+    return
+  }
+  for (const cached of bm25IndexCache.values()) {
+    cached.lastScannedAt = null
+  }
+}
 
 function tokenizeWithStats(text: string): { tf: Map<string, number>; dl: number } {
   const norm = normKey(text)
@@ -870,33 +886,27 @@ function tokenizeQueryWeighted(query: string): { token: string; weight: number }
   return Array.from(weights.entries()).map(([token, weight]) => ({ token, weight }))
 }
 
-export function searchVaultBM25(vaultRoot: string, query: string, limit = 20): SearchHit[] {
-  const qTerms = tokenizeQueryWeighted(query)
-  if (qTerms.length === 0) return []
-
+function getVaultBm25Docs(vaultRoot: string): Map<string, IndexedDoc> {
   const cacheKey = resolveRealOrLexical(vaultRoot)
-  let vaultCache = bm25IndexCache.get(cacheKey)
-  if (!vaultCache) {
-    vaultCache = new Map<string, IndexedDoc>()
-    bm25IndexCache.set(cacheKey, vaultCache)
+  const cachedVault = bm25IndexCache.get(cacheKey)
+  if (cachedVault && cachedVault.lastScannedAt !== null && Date.now() - cachedVault.lastScannedAt < 30_000) {
+    return cachedVault.docs
   }
 
-  const files = walkMarkdownFiles(path.join(vaultRoot, 'wiki'))
-  const seenRels = new Set<string>()
-  const docs: IndexedDoc[] = []
+  const files = walkMarkdownFiles(path.join(cacheKey, 'wiki'))
+  const docs = new Map<string, IndexedDoc>()
 
   for (const abs of files) {
-    const rel = normalizeRelPath(path.relative(vaultRoot, abs))
-    seenRels.add(rel)
+    const rel = normalizeRelPath(path.relative(cacheKey, abs))
     let stat: fs.Stats
     try {
       stat = fs.statSync(abs)
     } catch {
       continue
     }
-    const cached = vaultCache.get(rel)
+    const cached = cachedVault?.docs.get(rel)
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-      docs.push(cached)
+      docs.set(rel, cached)
       continue
     }
     const raw = fs.readFileSync(abs, 'utf-8')
@@ -911,7 +921,7 @@ export function searchVaultBM25(vaultRoot: string, query: string, limit = 20): S
       .filter(Boolean)
       .join('\n')
     const { tf, dl } = tokenizeWithStats(`${metaText}\n${body}`)
-    const indexed: IndexedDoc = {
+    docs.set(rel, {
       relPath: rel,
       name,
       category: parts[1] ?? 'wiki',
@@ -920,14 +930,18 @@ export function searchVaultBM25(vaultRoot: string, query: string, limit = 20): S
       body,
       dl,
       tf
-    }
-    vaultCache.set(rel, indexed)
-    docs.push(indexed)
+    })
   }
 
-  for (const oldRel of Array.from(vaultCache.keys())) {
-    if (!seenRels.has(oldRel)) vaultCache.delete(oldRel)
-  }
+  bm25IndexCache.set(cacheKey, { docs, lastScannedAt: Date.now() })
+  return docs
+}
+
+export function searchVaultBM25(vaultRoot: string, query: string, limit = 20): SearchHit[] {
+  const qTerms = tokenizeQueryWeighted(query)
+  if (qTerms.length === 0) return []
+
+  const docs = Array.from(getVaultBm25Docs(vaultRoot).values())
 
   const N = docs.length
   if (N === 0) return []

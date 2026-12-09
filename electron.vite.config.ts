@@ -14,7 +14,8 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: {
-          index: resolve('src/main/index.ts')
+          index: resolve('src/main/index.ts'),
+          'wiki-worker': resolve('src/main/workers/wiki-worker.ts')
         }
       }
     }

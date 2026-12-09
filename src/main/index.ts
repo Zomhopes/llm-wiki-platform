@@ -73,10 +73,9 @@ import {
   listWikiPages,
   previewIndexSync,
   readWikiPage,
-  runWikiHealthCheck,
-  saveWikiPage,
-  searchVaultBM25
+  saveWikiPage
 } from './services/wiki-engine'
+import { WikiWorkerClient } from './services/wiki-worker-client'
 import {
   deleteRawFileToTrash,
   detectExternalRawChanges,
@@ -107,6 +106,7 @@ import {
 } from './services/workspace'
 
 const execFileAsync = promisify(execFile)
+const wikiWorkerClient = new WikiWorkerClient()
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -197,6 +197,8 @@ const rawWatcher = new RawWatcherManager(
     refreshTrayMenu?.()
   },
   (res) => {
+    const ws = settings.workspaces.find((w) => rawWatcher.isWatchingWorkspace(w.id))
+    if (ws) wikiWorkerClient.invalidateCache(ws.path)
     sendToRenderer('sync:completed', res)
     if (settings.enableNotifications && Notification.isSupported()) {
       const n = new Notification({
@@ -221,7 +223,11 @@ const rawWatcher = new RawWatcherManager(
       n.show()
     }
   },
-  (relPath, mtimeMs) => sendToRenderer('file:externalChange', { relPath, mtimeMs }),
+  (relPath, mtimeMs) => {
+    const ws = settings.workspaces.find((w) => rawWatcher.isWatchingWorkspace(w.id))
+    if (ws) wikiWorkerClient.invalidateCache(ws.path)
+    sendToRenderer('file:externalChange', { relPath, mtimeMs })
+  },
   400,
   () => settings.syncOverflowThreshold
 )
@@ -234,7 +240,11 @@ function queueWorkspaceWrite<T>(operation: (workspace: WorkspaceInfo) => Promise
     if (!settings.workspaces.some((w) => w.id === workspace.id) || !fs.existsSync(workspace.path)) {
       throw new Error(translate(settings.language, 'main.err.workspaceNotFound'))
     }
-    return operation(workspace)
+    try {
+      return await operation(workspace)
+    } finally {
+      wikiWorkerClient.invalidateCache(workspace.path)
+    }
   })
 }
 
@@ -248,6 +258,7 @@ async function restartWatcherForActiveWorkspace(): Promise<void> {
   try {
     const ws = getActiveWorkspace()
     await rawWatcher.start(ws.id, ws.path, settings.ignoredRawDirs)
+    wikiWorkerClient.invalidateCache(ws.path)
   } catch {
     await rawWatcher.stop()
   }
@@ -679,14 +690,16 @@ function registerIpcHandlers(): void {
       return archiveWikiPage(stateDir, ws.id, ws.path, relPath)
     })
   })
-  ipcMain.handle('wiki:searchBM25', (_e, query: string) => searchVaultBM25(getActiveWorkspace().path, query))
+  ipcMain.handle('wiki:searchBM25', (_e, query: string) =>
+    wikiWorkerClient.searchBM25(getActiveWorkspace().path, query)
+  )
   ipcMain.handle('wiki:manualGitCommit', (_e, message: string) =>
     queueWorkspaceWrite((ws) => manualGitCommit(ws.path, message))
   )
 
   // Health & Index sync
   ipcMain.handle('health:run', () =>
-    runWikiHealthCheck(getActiveWorkspace().path, settings.ignoredRawDirs, settings.language)
+    wikiWorkerClient.runHealthCheck(getActiveWorkspace().path, settings.ignoredRawDirs, settings.language)
   )
   ipcMain.handle('index:preview', () => previewIndexSync(getActiveWorkspace().path))
   ipcMain.handle('index:apply', () => {
@@ -1191,6 +1204,7 @@ function registerIpcHandlers(): void {
       if (isQuitting) throw new Error(translate(settings.language, 'ocManager.binaryBusy'))
       return await openCodeManager.runTask(ws.path, input, ws.id)
     } finally {
+      wikiWorkerClient.invalidateCache(ws.path)
       releaseReservation()
     }
   })
@@ -1261,6 +1275,7 @@ app.on('before-quit', (event) => {
     return
   }
   isQuitting = true
+  void wikiWorkerClient.dispose()
   void rawWatcher.stop()
   refreshTrayMenu = null
   if (tray && !tray.isDestroyed()) {
