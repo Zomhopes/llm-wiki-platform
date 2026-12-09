@@ -9,6 +9,8 @@ on:
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,8 +34,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm run fetch:win-runtime
 
-      - name: Typecheck & Unit Tests
-        run: pnpm run typecheck && pnpm test
+      - name: Typecheck, Lint, Build & Unit Tests
+        run: pnpm run typecheck && pnpm run lint && pnpm run build && pnpm test
 
       - name: Build Windows x64 NSIS Installer (with embedded exe icon)
         run: pnpm run build && pnpm exec electron-builder --win nsis --x64 --publish never "--config.win.signAndEditExecutable=true"
